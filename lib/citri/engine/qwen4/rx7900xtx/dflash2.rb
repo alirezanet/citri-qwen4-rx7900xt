@@ -61,7 +61,9 @@ class Citri::Engine::Qwen4::RX7900XTX
       def cost(n) = @cost[n] || @unit*RELATIVE_COST.fetch(n)
     end
 
-    def self.decode(v, handle, vocab, anchor, limit, capacity, width, sampling, rng, draft_rng, confidence, adaptive)
+    # between is called between rounds, and may save the state of both and
+    # restore it.
+    def self.decode(v, handle, vocab, anchor, limit, capacity, width, sampling, rng, draft_rng, confidence, adaptive, between: nil)
       rounds = emitted = proposed = accepted = 0
       elapsed = Hash.new(0.0)
       emit = lambda do |id|
@@ -101,6 +103,7 @@ class Citri::Engine::Qwen4::RX7900XTX
         proposals.first(good).each { |id,_| live=emit.call(id); break unless live }
         anchor = next_id
         live=emit.call(anchor) if live
+        between&.call if live
       end
       [rounds,emitted,proposed,accepted,elapsed]
     end

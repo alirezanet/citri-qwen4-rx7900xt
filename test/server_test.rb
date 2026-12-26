@@ -27,6 +27,7 @@ class ServerTest < Minitest::Test
     @server.instance_variable_set(:@default_seed, 1)
     @server.instance_variable_set(:@sampling_options, {})
     @server.instance_variable_set(:@specials, [])
+    @server.instance_variable_set(:@parallel, 1)
     @cache = Struct.new(:cached_tokens).new(0)
     @cache.define_singleton_method(:generate) { }
     @cache.define_singleton_method(:known_tokens) { |_| [[], 0] }

@@ -46,7 +46,6 @@ class Citri::Engine::Qwen4::RX7900XTX
 
     def prepare_sampling(sampling, ids) = sampling.for_generation(@vocab, ids)
     def begin_prompt
-      @target.sampling = @sampling
       @drafter&.flush_injection
       @encode_images = !!@images
     end
@@ -59,10 +58,13 @@ class Citri::Engine::Qwen4::RX7900XTX
     def kv_region = @target&.kv_region
 
     def bind(sampling,_prompt_tokens)
-      @sampling = sampling
       # What follows needs the session's K/V back first.
       restore_text(nil)
-      return if @target
+      open_graphs unless @target
+      @target.sampling = sampling
+    end
+
+    def open_graphs
       # Record the long-prompt schedules once; the same graphs accept short tails.
       batch = Qwen4.prefill_batch(looped: @looped)
       # The new graphs allocate their memory anew, so the encoder gives it up.
@@ -148,12 +150,14 @@ class Citri::Engine::Qwen4::RX7900XTX
           end
           raise
         end
-        next unless @drafter
-        offset = [stop-2048-first,0].max
-        retained = [n-2048,0].max
-        (offset...n).step(32) do |i|
-          @drafter.inject(first+i,[32,n-i].min,source_row:i-retained)
+        if @drafter
+          offset = [stop-2048-first,0].max
+          retained = [n-2048,0].max
+          (offset...n).step(32) do |i|
+            @drafter.inject(first+i,[32,n-i].min,source_row:i-retained)
+          end
         end
+        yield_generation
       end
     end
 
@@ -161,7 +165,12 @@ class Citri::Engine::Qwen4::RX7900XTX
     def decode(ids, boundary, limit, sampling, seed, timings, &emit)
       restore_text(timings)
       rng = Random.new(seed)
-      @target.langfix_phase = LangFixPhase.new(@vocab,ids) if @langfix
+      @target.langfix_phase = phase = LangFixPhase.new(@vocab,ids) if @langfix
+      # Lets another request use the GPU, whose phase is another.
+      take_turns = lambda do
+        yield_generation
+        @target.langfix_phase = phase if phase
+      end
       row = @target.step(ids.last)
       token = sampling.sample(row,rng)
       @drafter&.inject(boundary,1,defer:true)
@@ -169,14 +178,16 @@ class Citri::Engine::Qwen4::RX7900XTX
       if @drafter
         adaptive = DFlash2::AdaptiveWindow.new if sampling.greedy_throughout?
         _,_,drafted,accepted, = DFlash2.decode(@target,@drafter,@vocab,token,limit,@capacity,8,sampling,rng,
-                                               Random.new(seed ^ 0x85ebca6b),0.35,adaptive,&emit)
+                                               Random.new(seed ^ 0x85ebca6b),0.35,adaptive,between:take_turns,&emit)
         timings&.record_drafts(drafted,accepted)
       else
         limit.times do |i|
           break if Vocab.eog?(@vocab,token)
           yield token
           sampling = sampling.after_token(token)
-          token = sampling.sample(@target.step(token),rng) if i+1 < limit
+          next unless i+1 < limit
+          token = sampling.sample(@target.step(token),rng)
+          take_turns.call
         end
       end
     end
