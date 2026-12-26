@@ -41,6 +41,7 @@ The gem brings in the `citri` gem and fetches the llama.cpp and LangFix commits 
 - `--listen 9000` or `--listen HOST:PORT` choose another address; a port alone binds to loopback. The API accepts requests without authentication. Without `--listen`, the prompt on stdin is sent as one user message; the answer goes to stdout and the reasoning to stderr.
 - Get the model ID from `GET /v1/models` and send messages to `POST /v1/chat/completions`.
 - Reasoning defaults to `high`; `--reasoning off|low|high|xhigh` changes it. Sampling follows the [defaults recommended by Unsloth](https://unsloth.ai/docs/jp/moderu/qwen4), including temperature 1.0 with reasoning on and 0.7 with reasoning off.
+- `--parallel N` answers up to N requests at a time, in turns of about a second (default 1).
 - `citri --engine Qwen4/RX7900XTX --help` lists the engine's options.
 
 ## Building Manually
@@ -66,7 +67,7 @@ Speculative decoding with the DFlash2 drafter is on by default. The engine loads
 
 ### Images
 
-Image input is on by default, with ISTA-DASLab's vision projector. Chat messages can include images as `image_url` parts with base64 data URLs. Citri encodes each image on the CPU with llama.cpp’s mtmd, which maps the projector (about 0.9 GB) from the file, so the system can reclaim its pages between images. `--disable-vision` turns it off, and `--mmproj FILE` uses a local projector.
+Image input is on by default, with ISTA-DASLab's vision projector. Chat messages can include images as `image_url` parts with base64 data URLs. Citri encodes each image on the GPU with llama.cpp’s mtmd, which takes 1.3 GiB while it runs. When that much is not free, the session's K/V moves to main memory for the time. `--disable-vision` turns it off, and `--mmproj FILE` uses a local projector.
 
 ### Fixing Language Mixtures
 
