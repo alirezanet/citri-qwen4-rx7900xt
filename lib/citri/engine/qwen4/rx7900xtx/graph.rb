@@ -273,9 +273,9 @@ class Citri::Engine::Qwen4::RX7900XTX
       offset
     end
 
-    # Page-aligned at both ends (4 KiB, the sparse binding page), and listed
-    # in kv_ranges.
-    KV_PAGE = 1024
+    # Page-aligned at both ends, and listed in kv_ranges. The page is that of
+    # sparse binding: 64 KiB in RADV since Mesa 26.2, 4 KiB before.
+    KV_PAGE = 64 * 1024 / 4
     def reserve_kv(words)
       @words = (@words + KV_PAGE - 1) / KV_PAGE * KV_PAGE
       offset = reserve(words)
