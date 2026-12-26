@@ -12,6 +12,7 @@ class PromptCacheTest < Minitest::Test
       @tokens, @rows = [], []
     end
     def position = @tokens.size
+    def use(_slot); end
     def state_bytes = 16
     def kv_bytes(n) = 8*n
     def snapshot = position
@@ -75,8 +76,8 @@ class PromptCacheTest < Minitest::Test
   def test_vulkan_session_restore
     path = ENV['CITRI_VULKAN_MODEL']
     skip unless path && defined?(Citri::Engine::Qwen4::RX7900XTX::Compute::Context)
-    [:file,:ram].each do |storage|
-      c = Citri::Engine::Qwen4::RX7900XTX::PromptCache.new(Citri::Engine::Qwen4::RX7900XTX::GGUF.new(path),nil,4096,storage:storage)
+    [[:file,1],[:ram,1],[:ram,2]].each do |storage,gpu_sessions|
+      c = Citri::Engine::Qwen4::RX7900XTX::PromptCache.new(Citri::Engine::Qwen4::RX7900XTX::GGUF.new(path),nil,4096,storage:storage,gpu_sessions:gpu_sessions)
       # Exercise a full prompt batch and a tail before switching sessions.
       a = Array.new(69) { |i| 100+i }
       assert_equal 0,warm(c,a)
@@ -84,7 +85,8 @@ class PromptCacheTest < Minitest::Test
       expected = [a.last,3].map { |id| target.step(id) }
       assert_equal 0,warm(c,a.reverse)
       session = c.instance_variable_get(:@sessions).first
-      assert_equal target.kv_bytes(a.size+1),session.pieces.map(&:last).sum(&:bytes)
+      # With two on the GPU, the other session stays there.
+      gpu_sessions > 1 ? assert_nil(session) : assert_equal(target.kv_bytes(a.size+1),session.pieces.map(&:last).sum(&:bytes))
       # First restore a shorter prefix, then the live end of the sequence.
       assert_equal a.size-1,warm(c,a)
       assert_equal expected.first,target.step(a.last)

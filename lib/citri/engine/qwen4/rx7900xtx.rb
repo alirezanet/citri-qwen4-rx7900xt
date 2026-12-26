@@ -30,6 +30,7 @@ class Citri::Engine::Qwen4::RX7900XTX
       '--presence-penalty N' => 'Presence penalty for recent tokens (default 0, or 1.5 with reasoning off)',
       '--repetition-penalty N' => 'Repetition penalty for recent tokens (default 1)',
       '--parallel N' => 'Requests that take turns; more wait (default 1)',
+      '--gpu-sessions N' => 'Sessions kept in GPU memory (default: as many as fit beside the image encoder)',
       '--cache-sessions N' => 'Deprecated, has no effect: --cache-size alone limits the prompt cache',
       '--cache-storage MODE' => 'Prompt cache storage: file or ram (default ram)',
       '--cache-size MIB' => 'Prompt cache budget in MiB (default 4096)'
@@ -42,7 +43,7 @@ class Citri::Engine::Qwen4::RX7900XTX
   # numbers and symbols.
   def initialize(model: Models::DEFAULT, context_size: 262_144, gpu: nil, draft: nil, vision: nil, mmproj: nil, looped: nil, langfix: false, model_id: nil,
                  max_output_tokens: nil, seed: nil, reasoning: Sampling::DEFAULT_EFFORT, temperature: nil, reasoning_temperature: nil,
-                 top_p: nil, top_k: nil, min_p: nil, presence_penalty: nil, repetition_penalty: nil, parallel: 1,
+                 top_p: nil, top_k: nil, min_p: nil, presence_penalty: nil, repetition_penalty: nil, parallel: 1, gpu_sessions: nil,
                  cache_sessions: nil, cache_storage: :ram, cache_size: 4096)
     @context_size = integer('context-size', context_size)
     raise ArgumentError, 'context-size must be positive' unless @context_size.positive?
@@ -60,6 +61,9 @@ class Citri::Engine::Qwen4::RX7900XTX
     @default_seed = integer('seed', seed) if seed
     @parallel = integer('parallel', parallel)
     raise ArgumentError, 'parallel must be positive' unless @parallel.positive?
+    gpu_sessions = integer('gpu-sessions', gpu_sessions) if gpu_sessions
+    raise ArgumentError, 'gpu-sessions must be positive' if gpu_sessions && !gpu_sessions.positive?
+    raise ArgumentError, 'a looped adapter allows one of the --gpu-sessions' if looped && gpu_sessions.to_i > 1
     warn 'warning: --cache-sessions is deprecated and has no effect; --cache-size limits the prompt cache' if cache_sessions
     storage = cache_storage.to_sym
     raise ArgumentError, 'cache-storage must be file or ram' unless %i[file ram].include?(storage)
@@ -84,7 +88,7 @@ class Citri::Engine::Qwen4::RX7900XTX
     @tool_start, @tool_end, @turn_end = %w[<tool_call> </tool_call> <|im_end|>].map { |s| Vocab.tokens(@vocab,s).fetch(0) }
     @images = Images.new(mmproj,@vocab,@model.metadata.fetch('qwen4exp.embedding_length')) if mmproj
     @cache = PromptCache.new(@model,@vocab,@context_size,draft:draft,looped:looped,langfix:langfix,gpu_index:gpu_index,
-                             ram_mib:budget,storage:storage,images:@images)
+                             ram_mib:budget,storage:storage,images:@images,gpu_sessions:gpu_sessions)
     @cache.allocate(@defaults)
     if @images && (room = @cache.room_for_images) < @images.gpu_bytes
       @vision_off = "images are off: the image encoder needs #{@images.gpu_bytes / 2**20} MiB of GPU memory and " \

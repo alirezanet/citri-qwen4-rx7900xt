@@ -79,8 +79,13 @@ class Citri::Engine::Qwen4::RX7900XTX
       @gate = reserve(width*256)
     end
 
-    def run(buffers:nil, lifetime:nil)
+    def arena_bytes = @words*4
+
+    # kv_region: the target's, if it holds several sessions.
+    def run(buffers:nil, lifetime:nil, kv_region:nil)
       @buffers = buffers
+      (@kv_region = kv_region)&.join(self)
+      @away = {}
       raise 'missing shared draft buffers' if (@shared_head && !buffers) || (buffers && buffers.size!=6)
       @kernels = {}
       @first = @next_pos = @pending_injection = nil
@@ -170,13 +175,19 @@ class Citri::Engine::Qwen4::RX7900XTX
 
     def state_bytes = @state_ranges.sum { |_,words| words*4 }
 
-    def snapshot
+    # All of a session's state is here while another slot is in use.
+    def leave_slot(slot) = @away[slot] = snapshot
+    def enter_slot(slot) = rewind(@away.delete(slot))
+
+    def snapshot(slot:nil)
+      @kv_region&.use(slot) if slot
       flush_injection
       Compute.check(Compute.run_chain(@chain,1,Compute::Mode::STATE_OUT))
       [Compute.read_state(@host,@state_ranges),[@first,@next_pos]]
     end
 
-    def rewind(snapshot)
+    def rewind(snapshot,slot:nil)
+      @kv_region&.use(slot) if slot
       data,(@first,@next_pos) = snapshot
       @pending_injection = nil
       return unless data

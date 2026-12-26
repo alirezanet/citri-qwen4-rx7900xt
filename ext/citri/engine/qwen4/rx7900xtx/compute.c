@@ -232,6 +232,10 @@ static VALUE r_release_region(VALUE self, VALUE region) {
     return INT2NUM(citri_region_release(region_of(region)));
 }
 
+static VALUE r_select_region(VALUE self, VALUE region, VALUE base) {
+    return INT2NUM(citri_region_select(region_of(region), NUM2ULL(base)));
+}
+
 static VALUE r_acquire_region(VALUE self, VALUE region) {
     return INT2NUM(citri_region_acquire(region_of(region)));
 }
@@ -464,6 +468,7 @@ void citri_init_compute(VALUE citri) {
     rb_define_singleton_method(mod, "region_alignment", r_region_alignment, 1);
     rb_define_singleton_method(mod, "place_in_region", r_place_in_region, 4);
     rb_define_singleton_method(mod, "release_region", r_release_region, 1);
+    rb_define_singleton_method(mod, "select_region", r_select_region, 2);
     rb_define_singleton_method(mod, "acquire_region", r_acquire_region, 1);
     rb_define_singleton_method(mod, "vram_available", r_vram_available, 1);
     rb_define_singleton_method(mod, "pci_address", r_pci_address, 1);

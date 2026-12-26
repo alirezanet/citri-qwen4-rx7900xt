@@ -15,7 +15,7 @@ typedef struct { uint64_t device; uint32_t bytes, host; } TransferSpan;
 struct CitriRegion {
     VkDevice device;
     VkDeviceMemory memory;  // VK_NULL_HANDLE while released
-    VkDeviceSize bytes;
+    VkDeviceSize bytes, base; // base: added to every placement's offset
     uint32_t type, user_count;
     Compute **users;        // the arenas placed in it, for rebinding
 };
@@ -552,7 +552,7 @@ static int allocate_local(Compute *c) {
         VkSparseMemoryBind *binds = calloc(2*c->region_count + 1, sizeof(*binds));
         if (!binds) return VK_ERROR_OUT_OF_HOST_MEMORY;
         uint32_t n = 0;
-        VkDeviceSize at = 0, own_at = 0, region_at = c->region_offset;
+        VkDeviceSize at = 0, own_at = 0, region_at = c->region->base + c->region_offset;
         for (uint32_t k = 0; k <= c->region_count; ++k) {
             VkDeviceSize start = k < c->region_count ? c->region_ranges[2*k] : req.size;
             if (start > at) {
@@ -650,7 +650,7 @@ static VkResult bind_region_users(CitriRegion *r, VkDeviceMemory memory) {
     uint32_t n = 0;
     for (uint32_t u = 0; u < r->user_count; ++u) {
         Compute *c = r->users[u];
-        VkDeviceSize at = c->region_offset;
+        VkDeviceSize at = r->base + c->region_offset;
         infos[u] = (VkSparseBufferMemoryBindInfo){.buffer = c->local_buffer, .bindCount = c->region_count, .pBinds = binds + n};
         for (uint32_t k = 0; k < c->region_count; ++k) {
             binds[n++] = (VkSparseMemoryBind){.resourceOffset = c->region_ranges[2*k], .size = c->region_ranges[2*k+1],
@@ -681,6 +681,23 @@ int citri_region_release(CitriRegion *r) {
     vkFreeMemory(r->device, r->memory, NULL);
     r->memory = VK_NULL_HANDLE;
     return VK_SUCCESS;
+}
+
+/* Binds the users' ranges from base bytes on in the region, which holds
+ * several contents for them. Nothing else about the arenas changes. */
+int citri_region_select(CitriRegion *r, uint64_t base) {
+    if (!r->memory || !r->user_count) return VK_ERROR_INITIALIZATION_FAILED;
+    for (uint32_t u = 0; u < r->user_count; ++u) {
+        VkDeviceSize end = base + r->users[u]->region_offset;
+        for (uint32_t k = 0; k < r->users[u]->region_count; ++k) end += r->users[u]->region_ranges[2*k+1];
+        if (end > r->bytes) return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    VkResult rc = vkQueueWaitIdle(r->users[0]->queue);
+    if (rc != VK_SUCCESS) return rc;
+    VkDeviceSize before = r->base;
+    r->base = base;
+    if ((rc = bind_region_users(r, r->memory)) != VK_SUCCESS) r->base = before;
+    return rc;
 }
 
 /* New memory for a released region, checked against the VRAM budget and

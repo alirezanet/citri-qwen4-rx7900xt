@@ -231,14 +231,15 @@ class Citri::Engine::Qwen4::RX7900XTX
   end
 
   class Qwen4Verifier
-    attr_reader :position, :device
+    attr_reader :device
 
-    # kv_region: the groups' K/V in a KVRegion (kv_region), so that their
-    # memory can be freed for a while (not with looped adapters, whose later
+    # kv_slots: the groups' K/V in a KVRegion (kv_region) of so many slots, so
+    # that their memory can be freed for a while; or a block that gets the
+    # bytes of the groups' arenas and of a slot, and returns the number (not with looped adapters, whose later
     # passes share the first's buffer).
     attr_reader :kv_region
 
-    def self.open(model, capacity, gpu_index: nil, langfix: false, candidates: Sampling::CANDIDATES, taps: [], batch: 32, device_features: false, split_ffn: ENV.key?('CITRI_SPLIT_FFN'), ordinary: false, looped: nil, lifetime: nil, kv_region: false, &work)
+    def self.open(model, capacity, gpu_index: nil, langfix: false, candidates: Sampling::CANDIDATES, taps: [], batch: 32, device_features: false, split_ffn: ENV.key?('CITRI_SPLIT_FFN'), ordinary: false, looped: nil, lifetime: nil, kv_slots: nil, &work)
       raise ArgumentError, 'invalid context' unless capacity.between?(1,model.metadata.fetch('qwen4exp.context_length'))
       raise ArgumentError, 'invalid candidate count' unless candidates.between?(1,Sampling::CANDIDATES)
       layers = model.metadata.fetch('qwen4exp.block_count')-model.metadata.fetch('qwen4exp.nextn_predict_layers')
@@ -252,10 +253,15 @@ class Citri::Engine::Qwen4::RX7900XTX
       end
       embedding = Qwen4Embedding.new(model)
       lifetime&.defer { embedding.close }
-      region = KVRegion.new(groups) if kv_region && !looped
+      if kv_slots && !looped
+        if kv_slots.respond_to?(:call)
+          kv_slots = kv_slots.call(groups.sum(&:resident_arena_bytes)+groups.first.workspace_bytes.to_i, KVRegion.bytes(groups))
+        end
+        region = KVRegion.new(groups,kv_slots)
+      end
       bind = lambda do |active,device|
         if active.size == groups.size
-          work.call(new(active,embedding,capacity,candidates,device,batch,track: !!lifetime).tap { |v| v.instance_variable_set(:@kv_region, region) })
+          work.call(new(active,embedding,capacity,candidates,device,batch,track: !!lifetime,kv_region: region))
         else
           g = groups.fetch(active.size)
           prev = [active.last[1],active.last[0].output] unless active.empty?
@@ -269,7 +275,7 @@ class Citri::Engine::Qwen4::RX7900XTX
       embedding&.close unless lifetime
     end
 
-    def initialize(active, embedding, capacity, candidates, device, batch, track: false)
+    def initialize(active, embedding, capacity, candidates, device, batch, track: false, kv_region: nil)
       @active, @embedding, @capacity, @candidates, @device = active, embedding, capacity, candidates, device
       @batch = batch
       @chain = active.map { |_,ctx,_| ctx }
@@ -277,9 +283,34 @@ class Citri::Engine::Qwen4::RX7900XTX
       @initial_history = embedding.checkpoint if track
       @position = 0
       @rope = RotaryPositions.new
+      (@kv_region = kv_region)&.join(self)
+      @away = {}
     end
 
-    attr_reader :tokens, :images
+    attr_reader :images
+
+    # A session keeps its K/V and recurrent state in its slot, and the rest
+    # here while another slot is in use.
+    def leave_slot(slot)
+      run_deferred_restore
+      @away[slot] = [@tokens,@position,@embedding.checkpoint,@rope]
+    end
+
+    def enter_slot(slot)
+      @tokens, @position, history, @rope = away(slot)
+      @away.delete(slot)
+      @embedding.restore(history)
+      @rope_stale = true
+      @pending = nil
+    end
+
+    # slot: of the K/V region; without it, the one in use.
+    # The prompt cache writes a session's tokens there before rewind.
+    def tokens(slot: nil) = in_use?(slot) ? @tokens : away(slot)[0]
+    def position(slot: nil) = in_use?(slot) ? @position : away(slot)[1]
+    def away(slot) = @away[slot] ||= [[],0,@initial_history,RotaryPositions.new(@images)]
+    def in_use?(slot) = slot.nil? || !@kv_region || slot == @kv_region.current
+    def use(slot) = in_use?(slot) || @kv_region.use(slot)
 
     # The first group's context, on the device all the groups share.
     def context = @chain.first
@@ -302,22 +333,22 @@ class Citri::Engine::Qwen4::RX7900XTX
     def state_bytes = @active.sum { |g,_,_| g.zero.sum { |_,words| words*4 } }
     def kv_bytes(tokens) = @active.sum { |g,_,_| g.kv_bytes(tokens) }
 
-    def transfer_kv(tokens, kv, stored_tokens = nil, from: 0)
+    def transfer_kv(tokens, kv, stored_tokens = nil, from: 0, slot: nil)
+      use(slot)
       pos = 0
       @active.each { |g,ctx,_| pos = g.transfer_kv(ctx,tokens,kv,stored_tokens,pos,from) }
     end
 
-    def snapshot
-      if @deferred_restore
-        Compute.check(Compute.run_chain(@chain,@active.size-1,@deferred_restore))
-        @deferred_restore = nil
-      end
+    def snapshot(slot: nil)
+      use(slot)
+      run_deferred_restore
       Compute.check(Compute.run_chain(@chain,@active.size-1,Compute::Mode::STATE_OUT))
       states = @active[0...-1].flat_map { |g,_,arena| Compute.read_state(arena,g.zero) }
       [states,@embedding.checkpoint]
     end
 
-    def rewind(position, snapshot)
+    def rewind(position, snapshot, slot: nil)
+      use(slot)
       raise ArgumentError, "missing checkpoint at #{position}" if position.positive? && !snapshot
       states, history = snapshot
       reader = states&.each
@@ -432,6 +463,12 @@ class Citri::Engine::Qwen4::RX7900XTX
     end
 
     private
+
+    def run_deferred_restore
+      return unless @deferred_restore
+      Compute.check(Compute.run_chain(@chain,@active.size-1,@deferred_restore))
+      @deferred_restore = nil
+    end
 
     def run(mode,head,checkpoint:false)
       Compute.check(Compute.run_target(@chain,@active.size,head ? 1 : 0,mode,@deferred_restore || Compute::Mode::NONE,checkpoint ? 1 : 0))

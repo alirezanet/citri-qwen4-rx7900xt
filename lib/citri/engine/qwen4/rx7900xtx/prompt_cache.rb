@@ -9,14 +9,19 @@ class Citri::Engine::Qwen4::RX7900XTX
   # the core's.
   class PromptCache < Citri::PromptCache
     def initialize(model, vocab, capacity, draft: nil, looped: nil, langfix: false, gpu_index: nil, ram_mib: 1024,
-                   storage: :ram, images: nil)
+                   storage: :ram, images: nil, gpu_sessions: nil)
       super(capacity, ram_mib: ram_mib, storage: storage)
       @images = images
+      @gpu_sessions = gpu_sessions
+      @resident_sessions = 1
       @looped = Weights.loop_adapter(looped) if looped
       @looped_name = looped
       @langfix = langfix
       @model, @vocab, @draft, @gpu_index = model, vocab, draft, gpu_index
     end
+
+    # The sessions whose K/V the GPU holds, known once the graphs are open.
+    attr_reader :resident_sessions
 
     # What a saved session (Citri::PromptCache#save_session) depends on: the
     # model files, by name, size and a digest of their first 4 MiB (the
@@ -34,7 +39,7 @@ class Citri::Engine::Qwen4::RX7900XTX
     def allocate(sampling) = bind(prepare_sampling(sampling, []), 0)
 
     # The VRAM that the image encoder could have, moving the session's K/V out.
-    def room_for_images = Compute.vram_available(@gpu_index) + (kv_region && !kv_region.released? ? kv_region.bytes : 0)
+    def room_for_images = Compute.vram_available(@gpu_index) + (movable_region&.bytes || 0)
 
     # Without images (when the image encoder cannot fit).
     def disable_images
@@ -56,11 +61,33 @@ class Citri::Engine::Qwen4::RX7900XTX
     end
 
     def kv_region = @target&.kv_region
+    # The K/V region if its memory can go to the image encoder: with one
+    # session.
+    def movable_region = (kv_region if @resident_sessions == 1 && kv_region && !kv_region.released?)
 
-    def bind(sampling,_prompt_tokens)
+    # Memory left free when the number of sessions is chosen here: the driver's
+    # and this process's allocations beside the arenas, and some room for other
+    # processes.
+    MARGIN = 100 * 2**20
+
+    # The sessions that the GPU holds: as many as asked, or as fit beside the
+    # image encoder. arenas: the bytes that the graphs take, with one session.
+    def plan_sessions(arenas, session)
+      return @resident_sessions if @planned
+      @planned = true
+      room = Compute.vram_available(@gpu_index) - arenas - (@images&.gpu_bytes || 0)
+      most = 1 + [room/session, 0].max
+      if @gpu_sessions && @gpu_sessions > most
+        raise ArgumentError, "GPU memory is full: #{most} of the #{@gpu_sessions} --gpu-sessions fit, at #{session / 2**20} MiB each"
+      end
+      @resident_sessions = @gpu_sessions || 1 + [(room-MARGIN)/session, 0].max
+    end
+
+    def bind(sampling,_prompt_tokens,slot: 0)
       # What follows needs the session's K/V back first.
       restore_text(nil)
       open_graphs unless @target
+      @target.use(slot)
       @target.sampling = sampling
     end
 
@@ -73,11 +100,16 @@ class Citri::Engine::Qwen4::RX7900XTX
       @lifetime = Compute::Lifetime.new
       draft = DraftGraph.new(@draft,8,target:@model) if @draft
       Qwen4Verifier.open(@model,@capacity,gpu_index:@gpu_index,langfix:@langfix,taps:draft ? draft.taps : [],batch:batch,ordinary:!draft,looped:@looped,device_features:true,
-                         lifetime:@lifetime,kv_region:!!@images) do |target|
+                         lifetime:@lifetime,
+                         kv_slots:->(bytes,session) { plan_sessions(bytes+(draft&.arena_bytes || 0),session) }) do |target|
         @target = target
         target.images = @images if @images
-        draft&.run(buffers:target.draft_buffers,lifetime:@lifetime) { |handle| @drafter = handle }
+        draft&.run(buffers:target.draft_buffers,lifetime:@lifetime,
+                   kv_region:(target.kv_region if @resident_sessions > 1)) { |handle| @drafter = handle }
       end
+      # The upload clears the state of the first one.
+      (1...@resident_sessions).each { |other| @target.rewind(0,nil,slot:other) }
+      @target.use(0)
       if @images
         @vram = VRAMCounter.new(Compute.pci_address(@target.context))
         @images.gpu_address = @vram.address
@@ -91,8 +123,8 @@ class Citri::Engine::Qwen4::RX7900XTX
     def make_room(bytes)
       available = Compute.vram_available(@gpu_index)
       return if available >= bytes
-      region = kv_region
-      unless region && !region.released? && available + region.bytes >= bytes
+      region = movable_region
+      unless region && available + region.bytes >= bytes
         message = "GPU memory is full: an image needs #{bytes / 2**20} MiB and #{available / 2**20} MiB are free"
         warn "error: refusing an image: #{message}"
         raise ArgumentError, message
@@ -125,7 +157,8 @@ class Citri::Engine::Qwen4::RX7900XTX
     end
 
     # Prefills ids[pos...stop], injecting the drafter's features.
-    def prefill_segment(ids, pos, stop, timings)
+    def prefill_segment(ids, pos, stop, timings, slot: 0)
+      @target.use(slot)
       # The images prefill will reach, encoded before it starts. Encoding is
       # neither prefill nor decode.
       if @encode_images
@@ -157,18 +190,23 @@ class Citri::Engine::Qwen4::RX7900XTX
             @drafter.inject(first+i,[32,n-i].min,source_row:i-retained)
           end
         end
-        yield_generation
+        take_turns
       end
     end
 
+    # Lets another request use the GPU, and goes on in the slot that this one
+    # has then.
+    def take_turns = @target.use(yield_generation)
+
     # Steps the last prompt token and decodes up to limit tokens.
-    def decode(ids, boundary, limit, sampling, seed, timings, &emit)
+    def decode(ids, boundary, limit, sampling, seed, timings, slot: 0, &emit)
+      @target.use(slot)
       restore_text(timings)
       rng = Random.new(seed)
       @target.langfix_phase = phase = LangFixPhase.new(@vocab,ids) if @langfix
-      # Lets another request use the GPU, whose phase is another.
-      take_turns = lambda do
-        yield_generation
+      # Another request's phase is another.
+      between = lambda do
+        take_turns
         @target.langfix_phase = phase if phase
       end
       row = @target.step(ids.last)
@@ -178,7 +216,7 @@ class Citri::Engine::Qwen4::RX7900XTX
       if @drafter
         adaptive = DFlash2::AdaptiveWindow.new if sampling.greedy_throughout?
         _,_,drafted,accepted, = DFlash2.decode(@target,@drafter,@vocab,token,limit,@capacity,8,sampling,rng,
-                                               Random.new(seed ^ 0x85ebca6b),0.35,adaptive,between:take_turns,&emit)
+                                               Random.new(seed ^ 0x85ebca6b),0.35,adaptive,between:between,&emit)
         timings&.record_drafts(drafted,accepted)
       else
         limit.times do |i|
@@ -187,7 +225,7 @@ class Citri::Engine::Qwen4::RX7900XTX
           sampling = sampling.after_token(token)
           next unless i+1 < limit
           token = sampling.sample(@target.step(token),rng)
-          take_turns.call
+          between.call
         end
       end
     end

@@ -13,6 +13,7 @@ class PromptCancelTest < Minitest::Test
       @tokens, @rows = [], []
     end
     def position = @tokens.size
+    def use(_slot); end
     def state_bytes = 16
     def kv_bytes(n) = n*8
     def snapshot = [[[position,@tokens.sum].pack('Q2')],@tokens.last]

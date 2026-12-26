@@ -7,10 +7,36 @@ class Citri::Engine::Qwen4::RX7900XTX
   # the image encoder needs the room and given back afterwards. Freeing
   # loses the contents: the prompt cache saves the session's K/V first, as
   # parking does, and restores it.
+  #
+  # It can also hold several sessions, each in a slot with its K/V and its
+  # recurrent state. One slot is in use, which means that the arenas are bound
+  # to its memory: what the command buffers address stays the same. The target
+  # and the drafter keep the rest of a session, in host memory; they are the
+  # members.
   class KVRegion
-    attr_reader :bytes
+    # The bytes of a slot.
+    def self.bytes(graphs) = graphs.sum { |g| g.session_ranges.sum(&:last)*4 }
 
-    def initialize(graphs) = @graphs = graphs
+    attr_reader :slots, :current
+
+    def initialize(graphs, slots = 1)
+      @graphs, @slots, @current = graphs, slots, 0
+      @members = []
+    end
+
+    # The bytes of all slots.
+    def bytes = @bytes*@slots
+
+    def join(member) = @members << member
+
+    def use(slot)
+      return if slot == @current
+      raise RangeError, "there is no session slot #{slot}" unless slot.between?(0, @slots-1)
+      @members.each { |member| member.leave_slot(@current) }
+      Compute.check(Compute.select_region(@region, slot*@bytes))
+      @current = slot
+      @members.each { |member| member.enter_slot(slot) }
+    end
 
     def released? = @released
 
@@ -41,14 +67,14 @@ class Citri::Engine::Qwen4::RX7900XTX
       @placements = {}
       at = 0
       @graphs.each do |g|
-        ranges = g.kv_ranges.map { |first, words| [first*4, words*4] }
+        ranges = (@slots > 1 ? g.session_ranges : g.kv_ranges).map { |first, words| [first*4, words*4] }
         next if ranges.empty?
         raise 'K/V ranges are not page-aligned' unless ranges.flatten.all? { |n| (n % page).zero? }
         @placements[g] = [at, ranges]
         at += ranges.sum(&:last)
       end
       @bytes = at
-      region = @region = Compute.create_region(ctx, at)
+      region = @region = Compute.create_region(ctx, bytes)
       lifetime.defer { Compute.free_region(region) }
     end
   end

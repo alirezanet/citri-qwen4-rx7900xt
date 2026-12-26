@@ -42,6 +42,7 @@ The gem brings in the `citri` gem and fetches the llama.cpp and LangFix commits 
 - Get the model ID from `GET /v1/models` and send messages to `POST /v1/chat/completions`.
 - Reasoning defaults to `high`; `--reasoning off|low|high|xhigh` changes it. Sampling follows the [defaults recommended by Unsloth](https://unsloth.ai/docs/jp/moderu/qwen4), including temperature 1.0 with reasoning on and 0.7 with reasoning off.
 - `--parallel N` answers up to N requests at a time, in turns of about a second (default 1).
+- `--gpu-sessions N` keeps N sessions in GPU memory (default: as many as fit beside the image encoder; two on an RX 7900 XTX, which takes 2.9 GiB more than one).
 - `citri --engine Qwen4/RX7900XTX --help` lists the engine's options.
 
 ## Building Manually

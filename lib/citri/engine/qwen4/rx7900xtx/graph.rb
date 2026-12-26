@@ -30,6 +30,7 @@ class Citri::Engine::Qwen4::RX7900XTX
       @dispatches = []
       @placement_schedules = []
       @zero = []
+      @state_ranges = []
       @kv_layout = []
       @kv_ranges = []
       @checkpoints = {}
@@ -92,6 +93,9 @@ class Citri::Engine::Qwen4::RX7900XTX
     # The arena's K/V caches as words first and count, each on whole pages, so
     # that a KVRegion can bind them to memory of its own.
     attr_reader :kv_ranges
+
+    # Those of the K/V and of the recurrent state: all that a session has here.
+    def session_ranges = (@kv_ranges + @state_ranges).sort
 
     # region: a KVRegion that holds this arena's K/V (resident only).
     def run(resident: false, previous: nil, gpu_index: nil, readback: true, lifetime: nil, region: nil)
@@ -278,11 +282,16 @@ class Citri::Engine::Qwen4::RX7900XTX
     # sparse binding: 64 KiB in RADV since Mesa 26.2, 4 KiB before.
     KV_PAGE = 64 * 1024 / 4
     def reserve_kv(words)
+      @kv_ranges << reserve_pages(words)
+      @kv_ranges.last.first
+    end
+
+    # The first word and the number of words with the padding.
+    def reserve_pages(words)
       @words = (@words + KV_PAGE - 1) / KV_PAGE * KV_PAGE
       offset = reserve(words)
       @words = (@words + KV_PAGE - 1) / KV_PAGE * KV_PAGE
-      @kv_ranges << [offset, @words - offset]
-      offset
+      [offset, @words - offset]
     end
 
     # Addresses above the Vulkan arena limit identify batch-local scratch until
@@ -301,9 +310,11 @@ class Citri::Engine::Qwen4::RX7900XTX
       offset
     end
 
+    # Also page-aligned, for the K/V region of several sessions.
     def state(words)
-      offset = reserve(words)
+      offset, size = reserve_pages(words)
       @zero << [offset, words]
+      @state_ranges << [offset, size]
       offset
     end
 
