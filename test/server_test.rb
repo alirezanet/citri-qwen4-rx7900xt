@@ -29,6 +29,7 @@ class ServerTest < Minitest::Test
     @server.instance_variable_set(:@specials, [])
     @cache = Struct.new(:cached_tokens).new(0)
     @cache.define_singleton_method(:generate) { }
+    @cache.define_singleton_method(:known_tokens) { |_| [[], 0] }
     @server.instance_variable_set(:@cache, @cache)
   end
 
@@ -202,6 +203,34 @@ class ServerTest < Minitest::Test
     ids = Citri::Engine::Qwen4::RX7900XTX::Vocab.stub(:tokens, bytes) { Citri::Engine::Qwen4::RX7900XTX::Chat.tokens(:vocab, specials, plain) }
     assert_equal plain.b.delete("\xFF\xFE".b).gsub(/<\|im_start\|>|<\|im_end\|>|<\/?think>/) { |m| "[#{m}]" },
                  ids.map { |id| id >= 900 ? "[#{specials.assoc(id)[1]}]" : id.chr }.join.b
+  end
+
+  def test_tokens_from_an_offset
+    chat = Citri::Engine::Qwen4::RX7900XTX::Chat
+    vocab = Citri::Engine::Qwen4::RX7900XTX::Vocab
+    bytes = ->(_, text, _ = true, add = true) { (add ? [500] : []) + text.bytes }
+    specials = [[500, '<|begin|>', false], [300, '<|start|>', false], [301, '<|eot|>', false], [302, '<|image|>', true]]
+    sizes = specials.to_h { |id, text, _| [id, text.bytesize] }
+    open, close = chat::OPEN, chat::CLOSE
+    marked = '<|start|>a'.b + open + '本<|eot|><|image|>x'.b + close + '<|eot|>'.b + open + close + open + 'y'.b + close + '<|start|>b'.b
+    vocab.stub(:tokens, bytes) do
+      vocab.stub(:piece, ->(_, id) { id.chr }) do
+        whole = chat.tokens(nil, specials, marked)
+        offsets = chat::Offsets.new(nil, specials, sizes, marked, whole)
+        cuts = (0..whole.size).to_h { |n| [n, offsets.call(n)] }
+        # Not before the first token, nor in 本.
+        assert_equal [0, 4, 5], cuts.select { |_, byte| byte.nil? }.keys
+        cuts.compact.each do |n, byte|
+          next if byte.zero?
+          assert_equal whole, whole.first(n) + chat.tokens(nil, specials, marked, start: byte), n
+          # Counting on from there is the same.
+          later = chat::Offsets.new(nil, specials, sizes, marked, whole, known: n, size: byte)
+          assert_equal cuts, (0..whole.size).to_h { |i| [i, later.call(i)] }
+        end
+        limited = chat::Offsets.new(nil, specials, sizes, marked, whole, limit: 6)
+        assert_equal [cuts[6], nil], [limited.call(6), limited.call(7)]
+      end
+    end
   end
 
   def test_streamed_tool_call_uses_openai_delta

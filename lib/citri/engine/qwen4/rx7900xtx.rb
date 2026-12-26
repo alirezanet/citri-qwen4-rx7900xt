@@ -74,9 +74,11 @@ class Citri::Engine::Qwen4::RX7900XTX
     @draft = draft
     @vocab = Vocab.open(model)
     @end_thinking = Vocab.tokens(@vocab, '</think>').fetch(0)
+    specials = Vocab.specials(@vocab)
+    @special_sizes = specials.to_h { |id, text, _| [id, text.bytesize] }
     # Longest first, the order in which llama.cpp matches them.
-    @specials = Chat.index_specials(Vocab.specials(@vocab).sort_by { |_, text, _| -text.bytesize })
-    @tool_start, @tool_end = %w[<tool_call> </tool_call>].map { |s| Vocab.tokens(@vocab,s).fetch(0) }
+    @specials = Chat.index_specials(specials.sort_by { |_, text, _| -text.bytesize })
+    @tool_start, @tool_end, @turn_end = %w[<tool_call> </tool_call> <|im_end|>].map { |s| Vocab.tokens(@vocab,s).fetch(0) }
     @images = Images.new(mmproj,@vocab,@model.metadata.fetch('qwen4exp.embedding_length')) if mmproj
     @cache = PromptCache.new(@model,@vocab,@context_size,draft:draft,looped:looped,langfix:langfix,gpu_index:gpu_index,
                              ram_mib:budget,storage:storage,images:@images)
@@ -112,8 +114,9 @@ class Citri::Engine::Qwen4::RX7900XTX
   end
 
   # images: the request's image bytes by index (Images#ids), encoded only
-  # if prefill reaches them.
-  Prepared = Struct.new(:ids, :sampling, :conversation, :thinking, :images) do
+  # if prefill reaches them. text and offset: a chat's rendered prompt, and
+  # where its tokens start in it, for the prompt cache.
+  Prepared = Struct.new(:ids, :sampling, :conversation, :thinking, :images, :text, :offset) do
     def prompt_tokens = ids.size
   end
 
@@ -130,9 +133,14 @@ class Citri::Engine::Qwen4::RX7900XTX
     conversation = Chat.new(data['messages'], data.fetch('tools',[]), data.fetch('tool_choice','auto')) if request.chat
     text = request.chat ? conversation.prompt(sampling) : data['prompt']
     raise ArgumentError, 'expected a nonempty text prompt' unless text.is_a?(String) && !text.empty?
-    ids = request.chat ? Chat.tokens(@vocab, @specials, text) : Vocab.tokens(@vocab, text)
-    ids, images = with_images(ids, conversation.images) if request.chat
-    Prepared.new(ids, sampling, conversation, request.chat && effort != 'off', images || {})
+    return Prepared.new(Vocab.tokens(@vocab, text), sampling, nil, false, {}) unless request.chat
+    # Only what follows the beginning of an earlier prompt needs tokenizing.
+    known, size = request.reuse ? @cache.known_tokens(text) : [[], 0]
+    ids = known + Chat.tokens(@vocab, @specials, text, start: size)
+    limit = ids.index(Images::TOKEN) unless conversation.images.empty?
+    ids, images = with_images(ids, conversation.images)
+    offset = Chat::Offsets.new(@vocab, @specials, @special_sizes, text, ids, known: known.size, size: size, limit: limit)
+    Prepared.new(ids, sampling, conversation, effort != 'off', images, text, offset)
   end
 
   # Reasoning runs until </think>; a <tool_call> block in the answer becomes
@@ -147,7 +155,7 @@ class Citri::Engine::Qwen4::RX7900XTX
     calls = 0
     reason = with_images_of(prepared) { catch(:stop) do
       @cache.generate(ids, limit, sampling: prepared.sampling, seed: request.seed, reuse: request.reuse,
-                      timings: timings) do |id|
+                      text: prepared.text, offset: prepared.offset, timings: timings) do |id|
         timings.record_token
         if call_bytes && id == @tool_end
           body = call_bytes.force_encoding('UTF-8').scrub
