@@ -140,7 +140,7 @@ class Citri::Engine::Qwen4::RX7900XTX
           if pos >= ids.size
             history = graphs.last.write_penalties(active.last.last, sampling, history, [id])
           end
-          Compute.check(Compute.run_chain(chain, pos < ids.size ? active.size-1 : active.size, Compute::Mode::DECODE))
+          Compute.check(Compute.run_chain(chain, pos < ids.size ? active.size-1 : active.size, Compute::Mode::DECODE, true))
           prompt_eval_seconds = clock-prompt_start if pos == ids.size
           if pos < ids.size
             id = ids[pos]

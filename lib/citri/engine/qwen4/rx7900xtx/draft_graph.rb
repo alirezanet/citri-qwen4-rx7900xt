@@ -157,14 +157,14 @@ class Citri::Engine::Qwen4::RX7900XTX
       if defer
         @pending_injection = mode
       else
-        Compute.check(Compute.run_chain(@chain,1,mode))
+        Compute.check(Compute.run_chain(@chain,1,mode,true))
       end
       @next_pos=pos+n
     end
 
     def flush_injection
       return unless @pending_injection
-      Compute.check(Compute.run_chain(@chain,1,@pending_injection))
+      Compute.check(Compute.run_chain(@chain,1,@pending_injection,true))
       @pending_injection = nil
     end
 
@@ -192,7 +192,7 @@ class Citri::Engine::Qwen4::RX7900XTX
         Compute.check(Compute.run_draft(@ctx,@pending_injection))
         @pending_injection = nil
       else
-        Compute.check(Compute.run_chain(@chain,1,Compute::Mode::DECODE))
+        Compute.check(Compute.run_chain(@chain,1,Compute::Mode::DECODE,true))
       end
       if @gpu_times
         count = Compute.last_times(@ctx,@gpu_times,@forecast_labels.size)
