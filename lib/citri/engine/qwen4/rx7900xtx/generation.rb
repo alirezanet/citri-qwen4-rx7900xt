@@ -87,10 +87,8 @@ class Citri::Engine::Qwen4::RX7900XTX
       layers = model.metadata.fetch('qwen4exp.block_count') - model.metadata.fetch('qwen4exp.nextn_predict_layers')
       embedding = Qwen4Embedding.new(model)
       graphs = Qwen4CompletionGraph.groups(model,0...layers,capacity,batch,looped:looped,prompt_cache_layer:layers-1)
-      greedy = sampling.greedy_throughout?
-      top_k = sampling.top_k
       rng = Random.new(seed)
-      graphs << Qwen4.new(model, [], capacity, logits: true, langfix: langfix, greedy: greedy, candidates: greedy ? 0 : top_k, sampling: sampling)
+      graphs << Qwen4.new(model, [], capacity, logits: true, langfix: langfix, candidates: Sampling::CANDIDATES)
       phase = LangFixPhase.new(vocab,ids) if langfix
       with_groups(graphs, gpu_index) do |active|
         chain = active.map { |_,ctx,_| ctx }
@@ -139,8 +137,8 @@ class Citri::Engine::Qwen4::RX7900XTX
           Qwen4Embedding.write_rope(active,rope.append([id]))
           pos += 1
           graphs.last.write_langfix_phase(active.last.last,phase,[id]) if phase && pos >= ids.size
-          if history && pos >= ids.size
-            history = graphs.last.write_penalty_history(active.last.last, history, [id])
+          if pos >= ids.size
+            history = graphs.last.write_penalties(active.last.last, sampling, history, [id])
           end
           Compute.check(Compute.run_chain(chain, pos < ids.size ? active.size-1 : active.size, Compute::Mode::DECODE))
           prompt_eval_seconds = clock-prompt_start if pos == ids.size
@@ -160,12 +158,7 @@ class Citri::Engine::Qwen4::RX7900XTX
             end
           end
           addr = graphs.last.output*4
-          if greedy
-            id = active.last.last[addr,4].unpack1('L<')
-          else
-            row = active.last.last[addr,8*top_k]
-            id = sampling.sample(row,rng)
-          end
+          id = sampling.sample(active.last.last[addr,8*Sampling::CANDIDATES],rng)
           break if Vocab.eog?(vocab,id)
           yield id
           sampling = sampling.after_token(id)
@@ -197,14 +190,14 @@ class Citri::Engine::Qwen4::RX7900XTX
       rng,draft_rng = Random.new(seed),Random.new(seed ^ 0x85ebca6b)
       graph = DraftGraph.new(draft,width,target:model)
       taps = graph.taps
-      candidates = sampling.greedy_throughout? ? 1 : sampling.top_k
-      Qwen4Verifier.open(model,capacity,gpu_index:gpu_index,langfix:langfix,candidates:candidates,sampling:sampling,taps:taps,looped:looped,batch:batch,device_features:true) do |v|
+      Qwen4Verifier.open(model,capacity,gpu_index:gpu_index,langfix:langfix,taps:taps,looped:looped,batch:batch,device_features:true) do |v|
         graph.run(buffers:v.draft_buffers) do |handle|
           warn "#{v.device}, DFlash2 width #{width}, confidence #{confidence}, target input layers #{taps.join(',')}"
           start = clock
           times = Hash.new(0.0) if ENV['CITRI_PROFILE_PROMPT']=='full'
           timed_tokens = 0
           injection_seconds = 0.0
+          v.sampling = sampling
           v.prefill(ids[0...-1]) do |pos,n|
             if times && n==batch
               v.accumulate_prefill_times(times)

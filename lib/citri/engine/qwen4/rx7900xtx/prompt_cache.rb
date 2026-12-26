@@ -29,8 +29,8 @@ class Citri::Engine::Qwen4::RX7900XTX
       (['Qwen4/RX7900XTX'] + @files + [("looped #{@looped_name}" if @looped), ('langfix' if @langfix)].compact + ["state #{state_bytes}"]).join('; ')
     end
 
-    # Allocates the device state of requests with these sampling settings,
-    # so that a context the card cannot hold fails before the first request.
+    # Allocates the device state, so that a context the card cannot hold fails
+    # before the first request.
     def allocate(sampling) = bind(prepare_sampling(sampling, []), 0)
 
     # The VRAM that the image encoder could have, moving the session's K/V out.
@@ -46,6 +46,7 @@ class Citri::Engine::Qwen4::RX7900XTX
 
     def prepare_sampling(sampling, ids) = sampling.for_generation(@vocab, ids)
     def begin_prompt
+      @target.sampling = @sampling
       @drafter&.flush_injection
       @encode_images = !!@images
     end
@@ -58,27 +59,23 @@ class Citri::Engine::Qwen4::RX7900XTX
     def kv_region = @target&.kv_region
 
     def bind(sampling,_prompt_tokens)
-      # Parking and the new graphs need the session's K/V back first.
+      @sampling = sampling
+      # What follows needs the session's K/V back first.
       restore_text(nil)
+      return if @target
       # Record the long-prompt schedules once; the same graphs accept short tails.
       batch = Qwen4.prefill_batch(looped: @looped)
-      candidates = sampling.greedy_throughout? ? 1 : sampling.top_k
-      key = [batch,candidates,sampling.presence_penalty,sampling.repetition_penalty]
-      return if key == @configuration
-      park if @target
       # The new graphs allocate their memory anew, so the encoder gives it up.
       @images&.close_gpu
       release_graph
       @lifetime = Compute::Lifetime.new
       draft = DraftGraph.new(@draft,8,target:@model) if @draft
-      Qwen4Verifier.open(@model,@capacity,gpu_index:@gpu_index,langfix:@langfix,candidates:candidates,sampling:sampling,
-                         taps:draft ? draft.taps : [],batch:batch,ordinary:!draft,looped:@looped,device_features:true,
+      Qwen4Verifier.open(@model,@capacity,gpu_index:@gpu_index,langfix:@langfix,taps:draft ? draft.taps : [],batch:batch,ordinary:!draft,looped:@looped,device_features:true,
                          lifetime:@lifetime,kv_region:!!@images) do |target|
         @target = target
         target.images = @images if @images
         draft&.run(buffers:target.draft_buffers,lifetime:@lifetime) { |handle| @drafter = handle }
       end
-      @configuration = key
       if @images
         @vram = VRAMCounter.new(Compute.pci_address(@target.context))
         @images.gpu_address = @vram.address

@@ -25,7 +25,7 @@ class Citri::Engine::Qwen4::RX7900XTX
     LOOPED_PREFILL_BATCH = 128
     def self.prefill_batch(looped: nil) = looped ? LOOPED_PREFILL_BATCH : PREFILL_BATCH
 
-    def initialize(*args, candidates: 0, langfix: false, sampling: nil, batch: 1, checkpoints: true, prompt_cache_layer: nil, split_ffn: ENV.key?('CITRI_SPLIT_FFN'), **kwargs)
+    def initialize(*args, candidates: 0, langfix: false, batch: 1, checkpoints: true, prompt_cache_layer: nil, split_ffn: ENV.key?('CITRI_SPLIT_FFN'), **kwargs)
       # Each batch is a prefill mode: 2^n rows, n from 0 to Compute::SUBTYPES-1.
       largest = 1 << (Compute::SUBTYPES-1)
       unless batch.is_a?(Integer) && batch.between?(1,largest) && (batch & (batch-1)).zero?
@@ -49,7 +49,6 @@ class Citri::Engine::Qwen4::RX7900XTX
       @use_langfix = langfix
       @split_ffn = split_ffn
       @candidates = candidates
-      @sampling = sampling
       @keep_checkpoints = checkpoints
       @select_scratch = []
       @row_units = []
@@ -68,14 +67,22 @@ class Citri::Engine::Qwen4::RX7900XTX
       end
     end
 
+    # The penalties and, for each row, the recent tokens they apply to: none
+    # without a history. The head serves every request, so they are inputs.
     # Each verifier row sees the committed prefix and its own speculative inputs.
-    def write_penalty_history(arena, history, ids)
+    def write_penalties(arena, sampling, history, ids)
+      penalties = [sampling&.presence_penalty || 0.0, sampling&.repetition_penalty || 1.0].pack('e2')
+      unless history
+        row = "\xff".b*(4*Sampling::HISTORY) + penalties
+        arena[@penalty_input*4,row.bytesize*ids.size] = row*ids.size
+        return
+      end
       rows = ids.map do |id|
         history = (history + [id]).last(Sampling::HISTORY)
         unique = history.uniq
-        unique.fill(0xffffffff, unique.size...Sampling::HISTORY)
+        unique.fill(0xffffffff, unique.size...Sampling::HISTORY).pack('L<*') + penalties
       end
-      data = rows.flatten.pack('L<*')
+      data = rows.join
       arena[@penalty_input*4,data.bytesize] = data
       history
     end
@@ -88,11 +95,9 @@ class Citri::Engine::Qwen4::RX7900XTX
     private
 
     def select_output(greedy)
-      if @sampling&.penalties?
-        @penalty_input = alloc(Sampling::HISTORY)
-        record(0, 1, 42, @output, @penalty_input, bits(@sampling.presence_penalty), bits(@sampling.repetition_penalty))
-      end
       return super if @candidates.zero?
+      @penalty_input = alloc(Sampling::HISTORY+2)
+      record(0, 1, 42, @output, @penalty_input)
       n = @output_size
       pairs = 0
       loop do
@@ -159,7 +164,7 @@ class Citri::Engine::Qwen4::RX7900XTX
     def extra_inputs
       inputs = @ple_input ? [[@ple_input,@emb]] : []
       inputs << [@rope_input,ROPE_WORDS] if @rope_input
-      inputs << [@penalty_input,Sampling::HISTORY] if @penalty_input
+      inputs << [@penalty_input,Sampling::HISTORY+2] if @penalty_input
       inputs << [@reasoning_input,1] if @reasoning_input
       inputs
     end

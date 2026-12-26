@@ -7,6 +7,7 @@ class PromptCancelTest < Minitest::Test
   Q = Citri::Engine::Qwen4::RX7900XTX
 
   class Target
+    attr_writer :sampling
     attr_reader :tokens
     def initialize
       @tokens, @rows = [], []

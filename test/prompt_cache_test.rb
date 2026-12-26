@@ -6,6 +6,7 @@ class PromptCacheTest < Minitest::Test
   # Model the distinction between position-indexed attention rows and recurrent
   # state, which can rewind only to a saved boundary.
   class Target
+    attr_writer :sampling
     attr_reader :tokens
     def initialize
       @tokens, @rows = [], []

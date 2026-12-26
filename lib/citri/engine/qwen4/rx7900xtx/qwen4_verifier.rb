@@ -238,24 +238,24 @@ class Citri::Engine::Qwen4::RX7900XTX
     # passes share the first's buffer).
     attr_reader :kv_region
 
-    def self.open(model, capacity, gpu_index: nil, langfix: false, candidates: 20, sampling: nil, taps: [], batch: 32, device_features: false, split_ffn: ENV.key?('CITRI_SPLIT_FFN'), ordinary: false, looped: nil, lifetime: nil, kv_region: false, &work)
+    def self.open(model, capacity, gpu_index: nil, langfix: false, candidates: Sampling::CANDIDATES, taps: [], batch: 32, device_features: false, split_ffn: ENV.key?('CITRI_SPLIT_FFN'), ordinary: false, looped: nil, lifetime: nil, kv_region: false, &work)
       raise ArgumentError, 'invalid context' unless capacity.between?(1,model.metadata.fetch('qwen4exp.context_length'))
-      raise ArgumentError, 'invalid candidate count' unless candidates.between?(1,64)
+      raise ArgumentError, 'invalid candidate count' unless candidates.between?(1,Sampling::CANDIDATES)
       layers = model.metadata.fetch('qwen4exp.block_count')-model.metadata.fetch('qwen4exp.nextn_predict_layers')
       options = {split_ffn: split_ffn, prompt_cache_layer: layers-1}
       if ordinary
         groups = Qwen4CompletionGraph.groups(model,0...layers,capacity,batch,looped:looped,**options)
-        groups << Qwen4.new(model,[],capacity,logits:true,langfix:langfix,candidates:candidates,sampling:sampling)
+        groups << Qwen4.new(model,[],capacity,logits:true,langfix:langfix,candidates:candidates)
       else
         groups = Qwen4VerifierGraph.groups(model,0...layers,capacity,batch,taps:taps,looped:looped,device_features:device_features,**options)
-        groups << Qwen4VerifierGraph.new(model,[],capacity,batch:8,logits:true,langfix:langfix,candidates:candidates,sampling:sampling)
+        groups << Qwen4VerifierGraph.new(model,[],capacity,batch:8,logits:true,langfix:langfix,candidates:candidates)
       end
       embedding = Qwen4Embedding.new(model)
       lifetime&.defer { embedding.close }
       region = KVRegion.new(groups) if kv_region && !looped
       bind = lambda do |active,device|
         if active.size == groups.size
-          work.call(new(active,embedding,capacity,candidates,device,batch,sampling,track: !!lifetime).tap { |v| v.instance_variable_set(:@kv_region, region) })
+          work.call(new(active,embedding,capacity,candidates,device,batch,track: !!lifetime).tap { |v| v.instance_variable_set(:@kv_region, region) })
         else
           g = groups.fetch(active.size)
           prev = [active.last[1],active.last[0].output] unless active.empty?
@@ -269,7 +269,7 @@ class Citri::Engine::Qwen4::RX7900XTX
       embedding&.close unless lifetime
     end
 
-    def initialize(active, embedding, capacity, candidates, device, batch, sampling=nil, track: false)
+    def initialize(active, embedding, capacity, candidates, device, batch, track: false)
       @active, @embedding, @capacity, @candidates, @device = active, embedding, capacity, candidates, device
       @batch = batch
       @chain = active.map { |_,ctx,_| ctx }
@@ -277,7 +277,6 @@ class Citri::Engine::Qwen4::RX7900XTX
       @initial_history = embedding.checkpoint if track
       @position = 0
       @rope = RotaryPositions.new
-      @penalty_history = [] if sampling&.penalties?
     end
 
     attr_reader :tokens, :images
@@ -285,6 +284,13 @@ class Citri::Engine::Qwen4::RX7900XTX
     # The first group's context, on the device all the groups share.
     def context = @chain.first
     attr_writer :langfix_phase
+
+    # The request's sampling settings, whose penalties apply to the tokens
+    # so far and those that follow.
+    def sampling=(sampling)
+      @sampling = sampling
+      @penalty_history = sampling.penalties? ? Images.plain((@tokens || []).last(Sampling::HISTORY)) : nil
+    end
 
     # The encoder whose image tokens prompts may contain.
     def images=(images)
@@ -448,14 +454,12 @@ class Citri::Engine::Qwen4::RX7900XTX
       Qwen4Embedding.write_rope(@active,@rope.append(ids),head:head)
       # Penalties and the language phase see <|image_pad|> for image tokens.
       plain = @images ? Images.plain(ids) : ids
-      if @penalty_history
-        if head
-          graph,_,arena = @active.last
-          history = graph.write_penalty_history(arena,@penalty_history,plain)
-          @penalty_history = history unless @pending
-        else
-          @penalty_history = (@penalty_history + plain.last(Sampling::HISTORY)).last(Sampling::HISTORY)
-        end
+      if head
+        graph,_,arena = @active.last
+        history = graph.write_penalties(arena,@sampling,@penalty_history,plain)
+        @penalty_history = history unless @pending
+      elsif @penalty_history
+        @penalty_history = (@penalty_history + plain.last(Sampling::HISTORY)).last(Sampling::HISTORY)
       end
       if head && @langfix_phase
         graph,_,arena = @active.last
