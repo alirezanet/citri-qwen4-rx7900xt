@@ -205,6 +205,22 @@ class ServerTest < Minitest::Test
                  ids.map { |id| id >= 900 ? "[#{specials.assoc(id)[1]}]" : id.chr }.join.b
   end
 
+  # Where new chats can go on from: the end of the system messages.
+  def test_system_messages_end
+    @server.instance_variable_set(:@turn_end, 9)
+    ids = [1,9,2, 1,9,2, 1,9,2]
+    prepare = ->(*roles) do
+      chat = Citri::Engine::Qwen4::RX7900XTX::Chat.new(roles.map { |role| {'role'=>role,'content'=>'x'} }, [], 'auto')
+      chat.prompt(Citri::Engine::Qwen4::RX7900XTX::Sampling.new(reasoning:'low'))
+      Citri::Engine::Qwen4::RX7900XTX::Prepared.new(ids, nil, chat)
+    end
+    assert_equal 2, @server.send(:system_end, prepare.('user','system'))
+    assert_equal 5, @server.send(:system_end, prepare.('system','user'))
+    assert_equal 8, @server.send(:system_end, prepare.('developer','system','user'))
+    assert_nil @server.send(:system_end, Citri::Engine::Qwen4::RX7900XTX::Prepared.new(ids))
+  end
+
+  # From any token on, the rest of a prompt tokenizes as in the whole.
   def test_tokens_from_an_offset
     chat = Citri::Engine::Qwen4::RX7900XTX::Chat
     vocab = Citri::Engine::Qwen4::RX7900XTX::Vocab

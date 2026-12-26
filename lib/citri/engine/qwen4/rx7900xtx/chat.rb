@@ -16,8 +16,9 @@ class Citri::Engine::Qwen4::RX7900XTX
     CLOSE = "\xFE".b.freeze
     attr_reader :tools
 
-    # The bytes of each image in the last prompt, in order of appearance.
-    attr_reader :images
+    # The bytes of each image in the last prompt, in order of appearance, and
+    # the number of system messages at its beginning.
+    attr_reader :images, :system_turns
 
     def initialize(messages, tools, choice)
       raise ArgumentError, 'messages must be a nonempty array' unless messages.is_a?(Array) && !messages.empty?
@@ -43,6 +44,8 @@ class Citri::Engine::Qwen4::RX7900XTX
         header << "</tools>\n\nIf you choose to call a function, use exactly this format:\n"
         header << "<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>"
       end
+      # The system messages that it starts with, the header first.
+      @system_turns = 1 + @messages.take_while { |msg| msg.is_a?(Hash) && %w[system developer].include?(msg['role']) }.size
       @images = []
       turns = @messages.map do |msg|
         raise ArgumentError, 'invalid chat message' unless msg.is_a?(Hash) && %w[system developer user assistant tool].include?(msg['role'])

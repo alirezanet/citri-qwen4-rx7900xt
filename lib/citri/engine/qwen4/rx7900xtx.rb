@@ -155,6 +155,7 @@ class Citri::Engine::Qwen4::RX7900XTX
     calls = 0
     reason = with_images_of(prepared) { catch(:stop) do
       @cache.generate(ids, limit, sampling: prepared.sampling, seed: request.seed, reuse: request.reuse,
+                      system_end: system_end(prepared),
                       text: prepared.text, offset: prepared.offset, timings: timings) do |id|
         timings.record_token
         if call_bytes && id == @tool_end
@@ -195,6 +196,14 @@ class Citri::Engine::Qwen4::RX7900XTX
   end
 
   private
+
+  # The tokens up to the end of the system messages that a chat starts with:
+  # that of the template, with the effort and the tools, and the client's.
+  # Only the template's <|im_end|> is that token, not one in a message.
+  def system_end(prepared)
+    return unless prepared.conversation
+    prepared.ids.each_index.lazy.select { |i| prepared.ids[i] == @turn_end }.first(prepared.conversation.system_turns).last&.succ
+  end
 
   def integer(name, value)
     value.is_a?(Integer) ? value : Integer(value, 10)
