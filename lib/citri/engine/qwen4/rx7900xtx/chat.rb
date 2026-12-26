@@ -74,6 +74,42 @@ class Citri::Engine::Qwen4::RX7900XTX
       sampling.format_prompt(header + "<|im_end|>\n" + turns.join)
     end
 
+    # The special tokens by their text, to find in one scan those that a prompt
+    # has. Delimiters like <|im_end|> and <think>, without brackets inside,
+    # cannot overlap. Chat.tokens still matches them with the bounds of
+    # message text.
+    class SpecialIndex
+      # Possessive, as backtracking takes memory for each byte.
+      DELIMITER = /<[^<>]++>/n
+
+      def initialize(entries)
+        @entries = entries.freeze
+      end
+
+      def candidates(text)
+        found = {}
+        text.scan(DELIMITER) do |key|
+          entry = @entries[key]
+          found[key] = entry if entry
+        end
+        found.values
+      end
+    end
+    private_constant :SpecialIndex
+
+    # Returns the list as it is if another kind of text is among them.
+    def self.index_specials(specials)
+      entries = {}
+      specials.each do |entry|
+        id, special, user_defined = entry
+        key = special.b
+        return specials unless id.is_a?(Integer) && /\A<[^<>]+>\z/n.match?(key) && !entries.key?(key)
+
+        entries[key.freeze] = [id, key, user_defined].freeze
+      end
+      SpecialIndex.new(entries)
+    end
+
     # The tokens of a prompt rendered by #prompt. As llama.cpp does, the text of
     # special tokens (SPECIALS, from Vocab.specials) is matched first, longest
     # first, and the text between them is tokenized as ordinary text. Within
@@ -93,6 +129,7 @@ class Citri::Engine::Qwen4::RX7900XTX
         position = close + 1
       end
       text << marked.byteslice(position, marked.bytesize - position)
+      specials = specials.candidates(text) if specials.is_a?(SpecialIndex)
       inside = ->(from, to) do
         i = spans.bsearch_index { |_, finish| finish > from }
         i && spans[i][0] < to

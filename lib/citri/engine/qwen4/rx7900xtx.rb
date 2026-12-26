@@ -75,7 +75,7 @@ class Citri::Engine::Qwen4::RX7900XTX
     @vocab = Vocab.open(model)
     @end_thinking = Vocab.tokens(@vocab, '</think>').fetch(0)
     # Longest first, the order in which llama.cpp matches them.
-    @specials = Vocab.specials(@vocab).sort_by { |_, text, _| -text.bytesize }
+    @specials = Chat.index_specials(Vocab.specials(@vocab).sort_by { |_, text, _| -text.bytesize })
     @tool_start, @tool_end = %w[<tool_call> </tool_call>].map { |s| Vocab.tokens(@vocab,s).fetch(0) }
     @images = Images.new(mmproj,@vocab,@model.metadata.fetch('qwen4exp.embedding_length')) if mmproj
     @cache = PromptCache.new(@model,@vocab,@context_size,draft:draft,looped:looped,langfix:langfix,gpu_index:gpu_index,
