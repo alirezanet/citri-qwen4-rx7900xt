@@ -8,11 +8,69 @@ class Citri::Engine::Qwen4::RX7900XTX
   # sliding window when there is one. Sessions, parking and checkpoints are
   # the core's.
   class PromptCache < Citri::PromptCache
+    # The graphs of a capacity: the verifier's and the drafter's.
+    Build = Struct.new(:capacity, :graphs, :draft) do
+      # The device memory that they take, with one session.
+      def bytes = Qwen4Verifier.bytes(graphs)+(draft&.arena_bytes || 0)
+    end
+
+    def self.build(model, draft, capacity, langfix: false, looped: nil)
+      drafter = DraftGraph.new(draft,8,target:model) if draft
+      # Record the long-prompt schedules once; the same graphs accept short tails.
+      graphs = Qwen4Verifier.graphs(model,capacity,langfix:langfix,taps:drafter ? drafter.taps : [],batch:Qwen4.prefill_batch(looped: looped),
+                                    ordinary:!drafter,looped:looped,device_features:true)
+      Build.new(capacity,graphs,drafter)
+    end
+
+    # Memory left free when the context size or the number of sessions is
+    # chosen here: the driver's and this process's allocations beside the
+    # arenas, and some room for other processes.
+    MARGIN = 100 * 2**20
+    # Chosen context sizes are multiples of this, and at least this.
+    STEP = 4096
+
+    # The graphs of the requested context, or of the largest that fits. An
+    # explicit size gets no margin and is never reduced. Raises when nothing
+    # fits. The block builds the graphs of a capacity.
+    def self.plan(requested, explicit:, available:, hint: '', &build)
+      limit = explicit ? available : available-MARGIN
+      top = build.call(requested)
+      return top if top.bytes <= limit
+      largest = largest_fit(requested,top,limit,&build)
+      mib = ->(bytes) { bytes / 2**20 }
+      if explicit
+        detail = largest ? "up to #{largest.capacity} tokens fit" : 'no context fits'
+        raise "GPU memory is full: a context of #{requested} tokens needs #{mib.(top.bytes)} MiB and " \
+              "#{mib.(available)} MiB are free; #{detail}#{hint}"
+      end
+      largest or raise "GPU memory is full: #{mib.(available)} MiB are free, too little for a context of #{STEP} tokens#{hint}"
+    end
+
+    # The largest multiple of STEP below requested whose graphs fit in limit
+    # bytes: first where the line through the sizes at STEP and at requested
+    # (top) meets the limit, then down a step at a time.
+    def self.largest_fit(requested, top, limit)
+      return if requested <= STEP
+      low = yield STEP
+      return if low.bytes > limit
+      per_token = (top.bytes-low.bytes).fdiv(requested-STEP)
+      capacity = STEP + ((limit-low.bytes)/per_token).floor
+      capacity = (capacity/STEP*STEP).clamp(STEP,(requested-1)/STEP*STEP)
+      while capacity > STEP
+        candidate = yield capacity
+        return candidate if candidate.bytes <= limit
+        capacity -= STEP
+      end
+      low
+    end
+
+    # build: graphs (from build) for the first bind.
     def initialize(model, vocab, capacity, draft: nil, looped: nil, langfix: false, gpu_index: nil, ram_mib: 1024,
-                   storage: :ram, images: nil, gpu_sessions: nil)
+                   storage: :ram, images: nil, gpu_sessions: nil, build: nil)
       super(capacity, ram_mib: ram_mib, storage: storage)
       @images = images
       @gpu_sessions = gpu_sessions
+      @build = build
       @resident_sessions = 1
       @looped = Weights.loop_adapter(looped) if looped
       @looped_name = looped
@@ -65,11 +123,6 @@ class Citri::Engine::Qwen4::RX7900XTX
     # session.
     def movable_region = (kv_region if @resident_sessions == 1 && kv_region && !kv_region.released?)
 
-    # Memory left free when the number of sessions is chosen here: the driver's
-    # and this process's allocations beside the arenas, and some room for other
-    # processes.
-    MARGIN = 100 * 2**20
-
     # The sessions that the GPU holds: as many as asked, or as fit beside the
     # image encoder. arenas: the bytes that the graphs take, with one session.
     def plan_sessions(arenas, session)
@@ -92,14 +145,14 @@ class Citri::Engine::Qwen4::RX7900XTX
     end
 
     def open_graphs
-      # Record the long-prompt schedules once; the same graphs accept short tails.
-      batch = Qwen4.prefill_batch(looped: @looped)
       # The new graphs allocate their memory anew, so the encoder gives it up.
       @images&.close_gpu
       release_graph
       @lifetime = Compute::Lifetime.new
-      draft = DraftGraph.new(@draft,8,target:@model) if @draft
-      Qwen4Verifier.open(@model,@capacity,gpu_index:@gpu_index,langfix:@langfix,taps:draft ? draft.taps : [],batch:batch,ordinary:!draft,looped:@looped,device_features:true,
+      build = @build || self.class.build(@model,@draft,@capacity,langfix:@langfix,looped:@looped)
+      @build = nil
+      draft = build.draft
+      Qwen4Verifier.open(@model,@capacity,gpu_index:@gpu_index,batch:Qwen4.prefill_batch(looped: @looped),looped:@looped,graphs:build.graphs,
                          lifetime:@lifetime,
                          kv_slots:->(bytes,session) { plan_sessions(bytes+(draft&.arena_bytes || 0),session) }) do |target|
         @target = target

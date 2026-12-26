@@ -239,7 +239,8 @@ class Citri::Engine::Qwen4::RX7900XTX
     # passes share the first's buffer).
     attr_reader :kv_region
 
-    def self.open(model, capacity, gpu_index: nil, langfix: false, candidates: Sampling::CANDIDATES, taps: [], batch: 32, device_features: false, split_ffn: ENV.key?('CITRI_SPLIT_FFN'), ordinary: false, looped: nil, lifetime: nil, kv_slots: nil, &work)
+    # The graphs of a capacity, for open.
+    def self.graphs(model, capacity, langfix: false, candidates: Sampling::CANDIDATES, taps: [], batch: 32, device_features: false, split_ffn: ENV.key?('CITRI_SPLIT_FFN'), ordinary: false, looped: nil)
       raise ArgumentError, 'invalid context' unless capacity.between?(1,model.metadata.fetch('qwen4exp.context_length'))
       raise ArgumentError, 'invalid candidate count' unless candidates.between?(1,Sampling::CANDIDATES)
       layers = model.metadata.fetch('qwen4exp.block_count')-model.metadata.fetch('qwen4exp.nextn_predict_layers')
@@ -251,11 +252,20 @@ class Citri::Engine::Qwen4::RX7900XTX
         groups = Qwen4VerifierGraph.groups(model,0...layers,capacity,batch,taps:taps,looped:looped,device_features:device_features,**options)
         groups << Qwen4VerifierGraph.new(model,[],capacity,batch:8,logits:true,langfix:langfix,candidates:candidates)
       end
+      groups
+    end
+
+    # The device memory that they take, with one session.
+    def self.bytes(graphs) = graphs.sum(&:resident_arena_bytes)+graphs.first.workspace_bytes.to_i
+
+    # graphs: those of the same capacity and options, if they are built already.
+    def self.open(model, capacity, gpu_index: nil, candidates: Sampling::CANDIDATES, batch: 32, looped: nil, lifetime: nil, kv_slots: nil, graphs: nil, **options, &work)
+      groups = graphs || self.graphs(model,capacity,candidates:candidates,batch:batch,looped:looped,**options)
       embedding = Qwen4Embedding.new(model)
       lifetime&.defer { embedding.close }
       if kv_slots && !looped
         if kv_slots.respond_to?(:call)
-          kv_slots = kv_slots.call(groups.sum(&:resident_arena_bytes)+groups.first.workspace_bytes.to_i, KVRegion.bytes(groups))
+          kv_slots = kv_slots.call(bytes(groups),KVRegion.bytes(groups))
         end
         region = KVRegion.new(groups,kv_slots)
       end

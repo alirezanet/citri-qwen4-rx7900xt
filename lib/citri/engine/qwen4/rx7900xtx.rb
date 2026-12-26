@@ -10,7 +10,7 @@ class Citri::Engine::Qwen4::RX7900XTX
   def self.valid_options
     {
       '-m, --model SPEC' => "#{Models::PRESETS.keys.join(' or ')}, downloaded from the Hugging Face Hub, or the first shard of a local GGUF (default #{Models::DEFAULT})",
-      '--context-size N' => 'Context capacity in tokens (default 262144)',
+      '--context-size N' => 'Context capacity in tokens (default 262144, or less to fit in GPU memory)',
       '--gpu INDEX' => 'Vulkan GPU index (default: an RX 7900 XTX, else another RDNA3 Radeon)',
       '--draft FILE' => 'Use this Q8_0 or BF16 DFlash2 drafter (default: the preset\'s, gufo-org\'s BF16)',
       '--disable-draft' => 'Decode without a drafter',
@@ -41,12 +41,13 @@ class Citri::Engine::Qwen4::RX7900XTX
 
   # Options arrive as strings from the command line; Ruby callers may pass
   # numbers and symbols.
-  def initialize(model: Models::DEFAULT, context_size: 262_144, gpu: nil, draft: nil, vision: nil, mmproj: nil, looped: nil, langfix: false, model_id: nil,
+  def initialize(model: Models::DEFAULT, context_size: nil, gpu: nil, draft: nil, vision: nil, mmproj: nil, looped: nil, langfix: false, model_id: nil,
                  max_output_tokens: nil, seed: nil, reasoning: Sampling::DEFAULT_EFFORT, temperature: nil, reasoning_temperature: nil,
                  top_p: nil, top_k: nil, min_p: nil, presence_penalty: nil, repetition_penalty: nil, parallel: 1, gpu_sessions: nil,
                  cache_sessions: nil, cache_storage: :ram, cache_size: 4096)
-    @context_size = integer('context-size', context_size)
-    raise ArgumentError, 'context-size must be positive' unless @context_size.positive?
+    explicit = !context_size.nil?
+    requested = explicit ? integer('context-size', context_size) : DEFAULT_CONTEXT
+    raise ArgumentError, 'context-size must be positive' unless requested.positive?
     raise ArgumentError, 'draft must be a file, enabled or disabled' unless [nil, true, false].include?(draft) || draft.is_a?(String)
     raise ArgumentError, 'vision must be enabled or disabled' unless [nil, true, false].include?(vision)
     model, draft, mmproj = Models.resolve(model, draft, vision, mmproj)
@@ -76,7 +77,8 @@ class Citri::Engine::Qwen4::RX7900XTX
     @reasoning = reasoning
     @defaults = Sampling.new(reasoning: reasoning, draft: draft, **@sampling_options)
     @model = GGUF.new(model)
-    Generation.validate_model(@model, @context_size)
+    requested = [requested, @model.metadata.fetch('qwen4exp.context_length', requested)].min unless explicit
+    Generation.validate_model(@model, requested)
     @model_id = model_id || @model.metadata.fetch('general.name', File.basename(model, '.gguf'))
     @draft = draft
     @vocab = Vocab.open(model)
@@ -87,8 +89,10 @@ class Citri::Engine::Qwen4::RX7900XTX
     @specials = Chat.index_specials(specials.sort_by { |_, text, _| -text.bytesize })
     @tool_start, @tool_end, @turn_end = %w[<tool_call> </tool_call> <|im_end|>].map { |s| Vocab.tokens(@vocab,s).fetch(0) }
     @images = Images.new(mmproj,@vocab,@model.metadata.fetch('qwen4exp.embedding_length')) if mmproj
+    build = plan_memory(gpu_index, requested, explicit, looped, langfix)
+    @context_size = build.capacity
     @cache = PromptCache.new(@model,@vocab,@context_size,draft:draft,looped:looped,langfix:langfix,gpu_index:gpu_index,
-                             ram_mib:budget,storage:storage,images:@images,gpu_sessions:gpu_sessions)
+                             ram_mib:budget,storage:storage,images:@images,gpu_sessions:gpu_sessions,build:build)
     @cache.allocate(@defaults)
     if @images && (room = @cache.room_for_images) < @images.gpu_bytes
       @vision_off = "images are off: the image encoder needs #{@images.gpu_bytes / 2**20} MiB of GPU memory and " \
@@ -99,6 +103,23 @@ class Citri::Engine::Qwen4::RX7900XTX
       @images = nil
     end
   end
+
+  DEFAULT_CONTEXT = 262_144
+
+  # The graphs that fit (PromptCache.plan), with a warning when the context is
+  # smaller than the default.
+  def plan_memory(gpu_index, requested, explicit, looped, langfix)
+    adapter = Weights.loop_adapter(looped) if looped
+    available = Compute.vram_available(gpu_index)
+    build = PromptCache.plan(requested, explicit: explicit, available: available, hint: @draft ? ' (or pass --disable-draft)' : '') do |capacity|
+      PromptCache.build(@model, @draft, capacity, langfix: langfix, looped: adapter)
+    end
+    if build.capacity < requested
+      warn "warning: the context is #{build.capacity} tokens, not #{requested}, to fit in GPU memory (#{available / 2**20} MiB free)"
+    end
+    build
+  end
+  private :plan_memory
 
   # The prompt cache, for the core's session files (POST /slots).
   def prompt_cache = @cache

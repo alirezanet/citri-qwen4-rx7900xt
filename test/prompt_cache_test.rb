@@ -98,6 +98,25 @@ class PromptCacheTest < Minitest::Test
     end
   end
 
+  # The default context shrinks to what fits; an explicit one doesn't.
+  def test_context_is_planned_to_fit
+    cache = Citri::Engine::Qwen4::RX7900XTX::PromptCache
+    size = Struct.new(:capacity) { def bytes = (1000 << 20) + capacity*11_000 }
+    plan = ->(tokens,mib,explicit) { cache.plan(tokens,explicit:explicit,available:mib << 20) { |n| size.new(n) }.capacity }
+    assert_equal 262_144, plan.(262_144,3850,false)
+    capacity = plan.(262_144,2000,false)
+    assert_equal 0, capacity % cache::STEP
+    room = (2000 << 20) - cache::MARGIN
+    assert_operator size.new(capacity).bytes, :<=, room
+    assert_operator size.new(capacity+cache::STEP).bytes, :>, room
+    assert_equal 4096, plan.(262_144,1150,false)
+    assert_match(/too little/, assert_raises(RuntimeError) { plan.(262_144,1100,false) }.message)
+    # No margin when explicit.
+    assert_equal 90_000, plan.(90_000,1945,true)
+    assert_match(/up to \d+ tokens fit/, assert_raises(RuntimeError) { plan.(90_000,1900,true) }.message)
+    assert_match(/no context fits/, assert_raises(RuntimeError) { plan.(90_000,900,true) }.message)
+  end
+
   def test_tails_split_any_remainder
     graph = Citri::Engine::Qwen4::RX7900XTX::Qwen4PromptGraph
     [4096,2048].each do |batch|
@@ -144,7 +163,8 @@ class PromptCacheTest < Minitest::Test
   def with_cache(ram_mib: 8192)
     cache = Citri::Engine::Qwen4::RX7900XTX::PromptCache.new(nil,nil,32768,ram_mib:ram_mib)
     open = ->(*, **, &ready) { ready.call(Target.new) }
-    Citri::Engine::Qwen4::RX7900XTX::Qwen4Verifier.stub(:open, open) { yield cache }
+    q = Citri::Engine::Qwen4::RX7900XTX
+    q::PromptCache.stub(:build, q::PromptCache::Build.new(32768)) { q::Qwen4Verifier.stub(:open, open) { yield cache } }
   ensure
     cache.close
   end
