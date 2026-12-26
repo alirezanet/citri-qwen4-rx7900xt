@@ -25,11 +25,11 @@ class PromptCacheTest < Minitest::Test
       @tokens.concat(ids)
       yield n,ids.size
     end
-    def transfer_kv(n, data, stored_tokens=nil)
+    def transfer_kv(n, data, stored_tokens=nil, from: 0)
       if stored_tokens
-        @rows = data.first(n)
+        @rows[from,n-from] = Marshal.load(data.first)
       else
-        data.concat(@rows.first(n))
+        data << Marshal.dump(@rows[from...n])
       end
     end
   end
@@ -75,27 +75,20 @@ class PromptCacheTest < Minitest::Test
     path = ENV['CITRI_VULKAN_MODEL']
     skip unless path && defined?(Citri::Engine::Qwen4::RX7900XTX::Compute::Context)
     [:file,:ram].each do |storage|
-      c = Citri::Engine::Qwen4::RX7900XTX::PromptCache.new(Citri::Engine::Qwen4::RX7900XTX::GGUF.new(path),nil,4096,sessions:2,storage:storage)
+      c = Citri::Engine::Qwen4::RX7900XTX::PromptCache.new(Citri::Engine::Qwen4::RX7900XTX::GGUF.new(path),nil,4096,storage:storage)
       # Exercise a full prompt batch and a tail before switching sessions.
       a = Array.new(69) { |i| 100+i }
-      assert_equal 0,warm(c,a,'a')
+      assert_equal 0,warm(c,a)
       target = c.instance_variable_get(:@target)
       expected = [a.last,3].map { |id| target.step(id) }
-      assert_equal 0,warm(c,a.reverse,'b')
-      kv = c.instance_variable_get(:@parked).first.kv
-      if storage == :file
-        assert_kind_of File,kv
-        assert_equal target.kv_bytes(a.size+1),kv.size
-        refute File.exist?(kv.path)
-      else
-        assert_kind_of Array,kv
-        assert_nil c.instance_variable_get(:@spill)
-      end
+      assert_equal 0,warm(c,a.reverse)
+      session = c.instance_variable_get(:@sessions).first
+      assert_equal target.kv_bytes(a.size+1),session.pieces.map(&:last).sum(&:bytes)
       # First restore a shorter prefix, then the live end of the sequence.
-      assert_equal a.size-1,warm(c,a,'a')
+      assert_equal a.size-1,warm(c,a)
       assert_equal expected.first,target.step(a.last)
-      assert_equal a.size-1,warm(c,a.reverse,'b')
-      assert_equal a.size,warm(c,a+[3],'a')
+      assert_equal a.size-1,warm(c,a.reverse)
+      assert_equal a.size,warm(c,a+[3])
       assert_equal expected.last,target.step(3)
     ensure
       c&.close
@@ -145,26 +138,23 @@ class PromptCacheTest < Minitest::Test
     end
   end
 
-  def with_cache(sessions: 4, ram_mib: 8192)
-    cache = Citri::Engine::Qwen4::RX7900XTX::PromptCache.new(nil,nil,32768,sessions:sessions,ram_mib:ram_mib)
+  def with_cache(ram_mib: 8192)
+    cache = Citri::Engine::Qwen4::RX7900XTX::PromptCache.new(nil,nil,32768,ram_mib:ram_mib)
     open = ->(*, **, &ready) { ready.call(Target.new) }
     Citri::Engine::Qwen4::RX7900XTX::Qwen4Verifier.stub(:open, open) { yield cache }
   ensure
     cache.close
   end
 
-  def warm(cache, ids, key=nil, reuse:true)
-    cache.generate(ids,0,sampling:@sampling,seed:1,reuse:reuse,key:key)
+  def warm(cache, ids, reuse:true)
+    cache.generate(ids,0,sampling:@sampling,seed:1,reuse:reuse)
     cache.cached_tokens
   end
 
-  def test_four_sessions_restore_exact_rows_and_evict_the_least_recently_used
+  def test_sessions_restore_exact_rows
     with_cache do |cache|
-      %w[A B C D].each { |k| assert_equal 0,warm(cache,[1,k,3],k) }
-      assert_equal 2,warm(cache,[1,'A',9],'A')
-      assert_equal 0,warm(cache,[1,'E',3],'E')
-      assert_equal 2,warm(cache,[1,'C',3],'C')
-      assert_equal 0,warm(cache,[1,'B',3],'B')
+      %w[A B C D E].each { |k| assert_equal 0,warm(cache,[k,2,3]) }
+      %w[A C B E D].each { |k| assert_equal 2,warm(cache,[k,2,3]) }
     end
   end
 
@@ -182,19 +172,10 @@ class PromptCacheTest < Minitest::Test
 
   def test_zero_host_budget_retains_only_live_state
     with_cache(ram_mib:0) do |cache|
-      assert_equal 0,warm(cache,[1,2,3],'A')
-      assert_equal 2,warm(cache,[1,2,3,4],'A')
-      assert_equal 0,warm(cache,[1,2,3],'B')
-      assert_equal 0,warm(cache,[1,2,3],'A')
-    end
-  end
-
-  def test_parked_sessions_share_one_host_budget
-    with_cache(ram_mib:1) do |cache|
-      ids = Array.new(27000,7)
-      %w[A B C D].each { |key| assert_equal 0,warm(cache,ids,key) }
-      assert_equal ids.size-1,warm(cache,ids,'C')
-      assert_equal 0,warm(cache,ids,'A')
+      assert_equal 0,warm(cache,[1,2,3])
+      assert_equal 2,warm(cache,[1,2,3,4])
+      assert_equal 0,warm(cache,[5,2,3])
+      assert_equal 0,warm(cache,[1,2,3])
     end
   end
 

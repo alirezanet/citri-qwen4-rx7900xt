@@ -296,9 +296,9 @@ class Citri::Engine::Qwen4::RX7900XTX
     def state_bytes = @active.sum { |g,_,_| g.zero.sum { |_,words| words*4 } }
     def kv_bytes(tokens) = @active.sum { |g,_,_| g.kv_bytes(tokens) }
 
-    def transfer_kv(tokens, kv, stored_tokens = nil)
+    def transfer_kv(tokens, kv, stored_tokens = nil, from: 0)
       pos = 0
-      @active.each { |g,ctx,_| pos = g.transfer_kv(ctx,tokens,kv,stored_tokens,pos) }
+      @active.each { |g,ctx,_| pos = g.transfer_kv(ctx,tokens,kv,stored_tokens,pos,from) }
     end
 
     def snapshot

@@ -8,9 +8,9 @@ class Citri::Engine::Qwen4::RX7900XTX
   # sliding window when there is one. Sessions, parking and checkpoints are
   # the core's.
   class PromptCache < Citri::PromptCache
-    def initialize(model, vocab, capacity, draft: nil, looped: nil, langfix: false, gpu_index: nil, sessions: 4, ram_mib: 1024,
+    def initialize(model, vocab, capacity, draft: nil, looped: nil, langfix: false, gpu_index: nil, ram_mib: 1024,
                    storage: :ram, images: nil)
-      super(capacity, sessions: sessions, ram_mib: ram_mib, storage: storage)
+      super(capacity, ram_mib: ram_mib, storage: storage)
       @images = images
       @looped = Weights.loop_adapter(looped) if looped
       @looped_name = looped
@@ -65,7 +65,7 @@ class Citri::Engine::Qwen4::RX7900XTX
       candidates = sampling.greedy_throughout? ? 1 : sampling.top_k
       key = [batch,candidates,sampling.presence_penalty,sampling.repetition_penalty]
       return if key == @configuration
-      park(@session_limit) if @target
+      park if @target
       # The new graphs allocate their memory anew, so the encoder gives it up.
       @images&.close_gpu
       release_graph
