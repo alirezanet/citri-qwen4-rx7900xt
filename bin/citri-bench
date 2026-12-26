@@ -102,6 +102,7 @@ parser = OptionParser.new do |o|
   o.on('--profile MODE', %w[full last decode weights gate-replay draft] + ('2'..'8').to_a, 'Ordinary: full or last prefill batch, decode, per-weight timings, or immediate gate-replay. DFlash2: full prefill or draft GPU timings. Strata: full prefill timing. Verifier: 2 through 8 rows') { |v| options[:profile] = v }
   o.on('--fixed-window N', %w[1 8], 'Time eight-row DFlash2 rounds, or one row with the Strata drafter resident') { |v| options[:fixed_window] = v }
   o.on('--dflash2-width N', '--draft-width N', %w[2 4 8], 'Citri DFlash2 block width including the anchor (default 8)') { |v| options[:draft_width] = v }
+  o.on('--runs N', Integer, 'With ordinary or dflash: run the engine as the server does, decode N times after one prefill, each with the next seed, and report the mean') { |v| options[:runs] = v }
   o.on('--dflash2 POLICY', %w[off cutoff adaptive], 'Citri generation: off (ordinary), cutoff, or adaptive (greedy)') { |v| options[:dflash2] = v }
   o.on('--dflash2-confidence P', Float, 'Citri draft confidence cutoff (default 0.35)') { |v| options[:confidence] = v }
   o.on('--[no-]dflash2-adaptive', 'Use adaptive greedy verification in Citri dflash mode') { |v| options[:adaptive] = v }
@@ -151,12 +152,26 @@ if options[:fixed_window] && (options[:adaptive] || options.fetch(:confidence,0)
   abort '--fixed-window requires cutoff verification with zero confidence threshold'
 end
 abort '--dflash2 adaptive conflicts with --fixed-window' if policy == 'adaptive' && options[:fixed_window]
+if options[:runs]
+  abort '--runs must be positive' unless options[:runs].positive?
+  abort '--runs requires ordinary or dflash' unless %w[ordinary dflash].include?(mode)
+  only = %i[profile fixed_window draft_width dflash2 confidence adaptive batch expect] & options.keys
+  abort "--runs measures the server's settings, without --#{only.first.to_s.tr('_','-')}" unless only.empty?
+end
 abort '--draft requires dflash or llama-dflash' if options[:draft] && !%w[dflash llama-dflash].include?(mode)
 abort '--limit applies to generation commands' if options[:limit] && %w[verify routes].include?(mode)
 prompt = case name
          when 'english','python'
+           kind = name == 'python' ? 'code' : name
            suffix = options[:trial].zero? ? '' : "-r#{options[:trial]}"
-           File.join(root,"build/verifier/strata-#{name == 'python' ? 'code' : name}#{suffix}.prompt")
+           path = File.join(root,"build/verifier/strata-#{kind}#{suffix}.prompt")
+           if options[:trial].zero?
+             require_relative '../lib/citri/engine/qwen4/rx7900xtx/sampling'
+             text = JSON.parse(File.read(File.join(root,"benchmarks/strata/#{kind}-65024-r0.json"))).fetch('text')
+             FileUtils.mkdir_p(File.dirname(path))
+             File.binwrite(path,Citri::Engine::Qwen4::RX7900XTX::Sampling.new(reasoning:'off').format_prompt(text))
+           end
+           path
          when 'rfc-code','rfc-prose'
            File.join(root,"build/qwen4/#{name.delete_prefix('rfc-')}.prompt")
          else File.expand_path(name)
@@ -297,6 +312,54 @@ if options[:vram]
     warn 'RX 7900 XTX board VRAM, sampled every 50 ms: %.3f GiB baseline, %.3f GiB peak, %.3f GiB increase, %.3f GiB total' %
       [baseline/gib,peak/gib,(peak-baseline)/gib,total/gib]
   end
+end
+
+# Reads the prompt once, keeps a checkpoint at its end, and decodes from there
+# for each seed. One greedy answer tells little about DFlash2, whose speed
+# depends on the text.
+if options[:runs]
+  $LOAD_PATH.unshift(File.join(root,'lib'))
+  require 'citri/engine/qwen4/rx7900xtx'
+  require 'citri/local_client'
+  Qwen4 = Citri::Engine::Qwen4::RX7900XTX
+  # Other checkpoints would only slow prefill.
+  Qwen4::PromptCache.prepend(Module.new { private def checkpoint_plan = {@checkpoint_boundary => true} })
+  if options[:label]
+    base = File.join(root,'build/iterate',options[:label])
+    FileUtils.mkdir_p(File.dirname(base))
+    puts "Writing #{base}.txt and #{base}.log"
+  end
+  terminal = $stderr.dup
+  $stderr.reopen(base+'.log','w') if base
+  request = {prompt:File.read(prompt),max_tokens:limit,temperature:options[:temperature],top_p:top_p,top_k:top_k,
+             min_p:0,presence_penalty:0,repetition_penalty:1}.compact
+  begin
+    engine = Qwen4.new(model:options[:model],draft:draft || false,vision:false,context_size:context_size)
+    client = Citri::LocalClient.new(engine)
+    replies = Array.new(options[:runs]) { |i| client.post('/v1/completions',request.merge(seed:seed+i,cache_prompt:i.positive?)) }
+  rescue StandardError => e
+    warn e.full_message(highlight:false)
+    terminal.puts "Benchmark failed. See #{base}.log" if base
+    exit 1
+  ensure
+    engine&.close
+  end
+  text = replies.each_with_index.map { |r,i| "=== seed #{seed+i}\n#{r.dig('choices',0,'text')}\n" }.join
+  base ? File.binwrite(base+'.txt',text) : $stdout.puts(text)
+  timings = replies.map { |r| r.fetch('timings') }
+  first = timings.first
+  lines = ['prompt eval %d tokens in %.3f s (%.1f tokens/s)' % [first['prompt_n'],first['prompt_ms']/1000,first['prompt_per_second']]]
+  # A run that ends at once has no rate.
+  rates = timings.filter_map { |t| t['predicted_per_second'] if t['predicted_n'] > 1 }
+  unless rates.empty?
+    mean = rates.sum/rates.size
+    deviation = rates.size > 1 ? Math.sqrt(rates.sum { |v| (v-mean)**2 }/(rates.size-1)) : 0.0
+    lines << 'decode %.2f tokens/s after the first (mean of %d runs, standard deviation %.2f)' % [mean,rates.size,deviation]
+  end
+  drafted = timings.sum { |t| t['draft_n'].to_i }
+  lines << 'accepted %d of %d proposals' % [timings.sum { |t| t['draft_n_accepted'].to_i },drafted] if drafted.positive?
+  (base ? $stdout : terminal).puts lines
+  exit
 end
 
 spawn_options = { chdir: root }

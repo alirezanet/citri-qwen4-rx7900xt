@@ -78,18 +78,9 @@ Both prompts ask for the same three codes from inventory records, then request e
 
 ## Reproduce the IQ3_XXS results
 
-Build Citri and download the two IQ3_XXS model shards as described in the [README](README.md#build). From the repository root, set `model` to the first shard and `draft_gguf` to the Q8_0 DFlash2 drafter. The README uses Strata’s frozen 65,024-token trial-zero prompts in the default 262,144-token window. Run each mode sequentially. The `english` and `python` presets use greedy decoding, a 256-token output limit and the automatic prefill batch.
+Build Citri and download the two IQ3_XXS model shards as described in the [README](README.md#build). From the repository root, set `model` to the first shard and `draft_gguf` to the Q8_0 DFlash2 drafter. The README uses Strata’s frozen 65,024-token trial-zero prompts, which are in `benchmarks/strata`, in the default 262,144-token window. Run each mode sequentially. The `english` and `python` presets use greedy decoding, a 256-token output limit and the automatic prefill batch.
 
 ```sh
-prompts=https://raw.githubusercontent.com/nicejunjie/Strata-rdna3/5a2a4d30fcc0d6b32a9b3982a8e0b7393fe77860/benchmarks/prompts/Qwen4
-mkdir -p build/verifier
-for kind in english code; do
-    curl -fsSL "$prompts/$kind/65024-r0.json" -o "build/verifier/$kind-r0.json" || exit 1
-    ruby -rjson -Ilib -rcitri/sampling -e '
-      text = JSON.parse(File.read(ARGV.fetch(0))).fetch("text")
-      print Citri::Sampling.new(reasoning: "off").format_prompt(text)
-    ' "build/verifier/$kind-r0.json" > "build/verifier/strata-$kind.prompt" || exit 1
-done
 target=iq3
 context=262144
 for prompt in english python; do
@@ -103,12 +94,14 @@ For the 64K-window comparison, set `context=65536` and repeat the generation loo
 For the near-full-window runs, start with the 262,144-token fixtures. Omit records 1 through 24 to leave room for generation while preserving all three retrieval codes and the final instruction.
 
 ```sh
+prompts=https://raw.githubusercontent.com/nicejunjie/Strata-rdna3/5a2a4d30fcc0d6b32a9b3982a8e0b7393fe77860/benchmarks/prompts/Qwen4
+mkdir -p build/verifier
 for kind in english code; do
     curl -fsSL "$prompts/$kind/262144-r0.json" -o "build/verifier/$kind-256k.json" || exit 1
-    ruby -rjson -Ilib -rcitri/sampling -e '
+    ruby -rjson -Ilib -rcitri/engine/qwen4/rx7900xtx/sampling -e '
       lines = JSON.parse(File.read(ARGV.fetch(0))).fetch("text").lines
       lines.slice!(2, 24) # Keep the introduction and record zero, then resume at record 25.
-      print Citri::Sampling.new(reasoning: "off").format_prompt(lines.join)
+      print Citri::Engine::Qwen4::RX7900XTX::Sampling.new(reasoning: "off").format_prompt(lines.join)
     ' "build/verifier/$kind-256k.json" > "build/verifier/strata-$kind-256k.prompt" || exit 1
 done
 ```
@@ -121,6 +114,12 @@ for kind in english code; do
     bin/citri-bench ordinary --model "$model" --prompt "$prompt" --context-size 262144 --temperature 0 --limit 256 --label "iq3-$kind-256k-ordinary"
     bin/citri-bench dflash --model "$model" --draft "$draft_gguf" --prompt "$prompt" --context-size 262144 --temperature 0 --limit 256 --label "iq3-$kind-256k-dflash"
 done
+```
+
+DFlash2's speed depends on the text. `--runs N` runs the engine as the server does, decodes N sampled answers of 256 tokens after one prefill, and reports the mean:
+
+```sh
+bin/citri-bench dflash --prompt python --context-size 262144 --runs 20
 ```
 
 For a quick run with a prompt shipped in the checkout, use `bin/citri-bench ordinary --model "$model" --prompt examples/summary-prompt.txt --limit 96`.
