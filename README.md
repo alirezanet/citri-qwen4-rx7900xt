@@ -6,14 +6,14 @@
 
 This engine is designed for long contexts and agentic work on a single Radeon RX 7900 XTX. It targets Qwen4-35B-A3B in the GSQ-RCO-IQ3_XXS quantization and defaults to a **256K-token context** (262,144 tokens shared by the prompt and response). Other RDNA3 cards are supported, provided that they have enough memory.
 
-At commit `8b36663`, Citri achieved the following throughput (tokens/s) with 65,024-token prompts in its default 256K window.
+The table below shows the throughput in tokens/s with [Strata's frozen 65,024-token prompts](benchmark.md#iq3_xxs-with-65024-input-tokens-in-a-256k-window) in the default 256K window.
 
 | Workload | Prefill | Decode | Prefill (DFlash2) | Decode (DFlash2) |
 | --- | ---: | ---: | ---: | ---: |
 | English | 4,568.1 | 197.46 | 4,571.6 | 230.70 |
 | Python | 4,565.9 | 197.62 | 4,574.9 | 362.63 |
 
-[Benchmark details, near-full-window results, comparisons with llama.cpp and Strata, and reproduction commands](benchmark.md)
+[Benchmarks](benchmark.md#iq3_xxs-with-65024-input-tokens-in-a-256k-window) · [Near-full window](benchmark.md#iq3_xxs-with-261673-input-tokens-in-a-256k-window) · [llama.cpp and Strata](benchmark.md#q4-and-iq3-against-llamacpp-and-strata-at-64k) · [Reproduction](benchmark.md#reproduce-the-iq3_xxs-results)
 
 This repository is the `Qwen4/RX7900XTX` engine of Citri. The `citri` command, its OpenAI-compatible server and the chat UI come from the [citri core repository](https://github.com/kazuho/citri).
 
@@ -28,23 +28,29 @@ citri --engine Qwen4/RX7900XTX --listen
 
 The gem brings in the `citri` gem and fetches the llama.cpp and LangFix commits it pins. `citri` then serves the OpenAI-compatible endpoint at `http://127.0.0.1:8080/v1` and the chat UI at `http://127.0.0.1:8080/`.
 
-- The first start downloads the following into the Hugging Face cache, as llama.cpp does. Later starts reuse them, and offline starts use the cache.
+The first start downloads the following into the Hugging Face cache. Later starts reuse them, also offline.
 
-  | Download | From |
-  | --- | --- |
-  | GSQ-RCO IQ3_XXS model (15.5 GB) and its shared Q8_0 n-gram table (21.8 GB) | [ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) |
-  | DFlash2 drafter (BF16, 0.8 GB), gufo-org's conversion of [RadixArk's](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) | [gufo-org](https://huggingface.co/gufo-org/Qwen4-35B-A3B-DFlash2-GGUF) |
-  | Vision projector (BF16, 0.9 GB) | [ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) |
+| Download | From |
+| --- | --- |
+| GSQ-RCO IQ3_XXS model (15.5 GB) and its shared Q8_0 n-gram table (21.8 GB) | [ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) |
+| DFlash2 drafter (BF16, 0.8 GB), gufo-org's conversion of [RadixArk's](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) | [gufo-org](https://huggingface.co/gufo-org/Qwen4-35B-A3B-DFlash2-GGUF) |
+| Vision projector (BF16, 0.9 GB) | [ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) |
 
-- `-m ista:iq3xxs` names this default and `-m ista:q4ks` selects the Q4_K_S model (20.9 GB). The engine links the n-gram table next to the first shard under the second shard's name, which the loaders look for. `-m FILE` runs a local GGUF instead: pass its first shard, and the engine finds the second in the same directory. [Unsloth's UD-IQ4_XS and UD-Q4_K_M files](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) are also supported.
-- DFlash2 speculative decoding and image input are on by default. `--disable-draft` and `--disable-vision` turn them off; `--draft FILE` and `--mmproj FILE` use local files.
-- `--listen 9000` or `--listen HOST:PORT` choose another address; a port alone binds to loopback. The API accepts requests without authentication. Without `--listen`, the prompt on stdin is sent as one user message; the answer goes to stdout and the reasoning to stderr.
-- Get the model ID from `GET /v1/models` and send messages to `POST /v1/chat/completions`.
-- Reasoning defaults to `high`; `--reasoning off|low|high|xhigh` changes it. Sampling follows the [defaults recommended by Unsloth](https://unsloth.ai/docs/jp/moderu/qwen4), including temperature 1.0 with reasoning on and 0.7 with reasoning off.
-- `--parallel N` answers up to N requests at a time, in turns of about a second (default 1).
-- `--context-size N` sets the longest session, in tokens (default: 262,144, or less to fit in GPU memory).
-- `--gpu-sessions N` keeps N sessions in GPU memory (default: as many as fit beside the image encoder; two on an RX 7900 XTX, which takes 2.9 GiB more than one).
-- `citri --engine Qwen4/RX7900XTX --help` lists the engine's options.
+On an RX 7900 XTX, the server keeps two sessions of up to 262,144 tokens in GPU memory by default and uses 19.9 GiB after startup, and about 0.9 GiB more once it has encoded an image. Other sessions move to main memory.
+
+The main options are:
+
+- `-m MODEL`: the model to run. `ista:iq3xxs` is the default, and `ista:q4ks` is the Q4_K_S model (20.9 GB). A path runs a local GGUF: pass its first shard, and the engine finds the second in the same directory. [Unsloth's UD-IQ4_XS and UD-Q4_K_M files](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) are also supported.
+- `--listen [HOST:]PORT`: listen on another address. Without `--listen`, `citri` answers one prompt from stdin; the answer goes to stdout and the reasoning to stderr.
+- `--context-size N`: the longest session, in tokens (default 262,144, or less to fit in GPU memory).
+- `--parallel N`: answer up to N requests at a time, in turns of about a second (default 1).
+- `--gpu-sessions N`: keep N sessions in GPU memory (default: as many as fit beside the image encoder). With 1, the server uses 17.1 GiB.
+- `--cache-size MIB`: main memory for the other sessions (default 4,096).
+- `--draft FILE`, `--mmproj FILE`: use a local drafter or vision projector.
+- `--disable-draft`, `--disable-vision`: run without speculative decoding or image input.
+- `--reasoning off|low|high|xhigh`: the reasoning effort (default `high`). Sampling follows the [defaults recommended by Unsloth](https://unsloth.ai/docs/jp/moderu/qwen4), including temperature 1.0 with reasoning on and 0.7 with reasoning off.
+
+`citri --engine Qwen4/RX7900XTX --help` lists all options.
 
 ## Building Manually
 
@@ -65,30 +71,23 @@ citri -I lib --engine Qwen4/RX7900XTX --listen
 
 ### DFlash2 Drafter
 
-Speculative decoding with the DFlash2 drafter is on by default. The engine loads gufo-org's BF16 drafter as `llama-quantize --tensor-type 'selector_.*=bf16' … q8_0` would convert it, with its matrices in Q8_0 and its selector tables in BF16, so no conversion step is needed. `--disable-draft` turns it off, and `--draft FILE` uses a local BF16 or Q8_0 drafter.
+The engine loads gufo-org's BF16 drafter as `llama-quantize --tensor-type 'selector_.*=bf16' … q8_0` would convert it, with its matrices in Q8_0 and its selector tables in BF16, so no conversion step is needed. A local drafter can be in either format.
 
 ### Images
 
-Image input is on by default, with ISTA-DASLab's vision projector. Chat messages can include images as `image_url` parts with base64 data URLs. Citri encodes each image on the GPU with llama.cpp’s mtmd, which takes 1.3 GiB while it runs. When that much is not free, the session's K/V moves to main memory for the time. `--disable-vision` turns it off, and `--mmproj FILE` uses a local projector.
+Chat messages can include images as `image_url` parts with base64 data URLs. Citri encodes each image on the GPU with llama.cpp’s mtmd, which takes 1.3 GiB while it runs. When that much is not free and GPU memory holds one session, its K/V moves to main memory for the time.
 
 ### Fixing Language Mixtures
 
 Use `--enable-langfix` to reduce unintended language switching in the answer. Citri skips the correction inside `<think>…</think>`. [Qwen4 LangFix](https://github.com/yi-sudo/qwen4-langfix)
 
 ### Raising the Reasoning Temperature
+
 [@raspy135 reported](https://x.com/raspy135/status/2129447779777015836) that a higher temperature during reasoning improved Qwen4’s scores on GPQA Diamond and AIME 2024. Try `--reasoning-temperature 0.9 --temperature 0.6`.
 
 ### Three-pass Adapter
 
 Download Jason Titus’s [three-pass adapter](https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B/resolve/1574631bdf25566d969a65292cc41234da4228c8/mlx/default_t3/loop_adapter_mlx.safetensors) and pass its path with `--looped /path/to/loop_adapter_mlx.safetensors`. DFlash2 works with the three-pass target as well.
-
-### Command-line Mode
-
-Without `--listen`, Citri reads a prompt from stdin, sends it as one user message, and writes the answer to stdout and any reasoning to stderr.
-
-```sh
-echo 'What is the purpose of HTTP caching?' | citri -e Qwen4/RX7900XTX
-```
 
 ## Frequently Asked Questions
 
