@@ -6,12 +6,12 @@
 
 This engine is designed for long contexts and agentic work on a single Radeon RX 7900 XTX. It targets Qwen4-35B-A3B in the GSQ-RCO-IQ3_XXS quantization and defaults to a **256K-token context** (262,144 tokens shared by the prompt and response). Other RDNA3 cards are supported, provided that they have enough memory.
 
-At commit `595609a`, Citri achieved the following throughput (tokens/s) with 65,024-token prompts in its default 256K window.
+At commit `8b36663`, Citri achieved the following throughput (tokens/s) with 65,024-token prompts in its default 256K window.
 
 | Workload | Prefill | Decode | Prefill (DFlash2) | Decode (DFlash2) |
 | --- | ---: | ---: | ---: | ---: |
-| English | 4,568.3 | 178.02 | 4,565.9 | 232.34 |
-| Python | 4,571.2 | 170.48 | 4,567.3 | 304.16 |
+| English | 4,568.1 | 197.46 | 4,571.6 | 230.70 |
+| Python | 4,565.9 | 197.62 | 4,574.9 | 362.63 |
 
 [Benchmark details, near-full-window results, comparisons with llama.cpp and Strata, and reproduction commands](benchmark.md)
 

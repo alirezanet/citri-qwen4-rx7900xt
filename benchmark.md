@@ -2,7 +2,18 @@
 
 ## IQ3_XXS with 65,024 input tokens in a 256K window
 
-At `595609a`, Citri processed each 65,024-token prompt from an empty cache in a 262,144-token window on one RX 7900 XTX. Rates are tokens/s from unprofiled greedy runs. Prefill covers the full prompt (`prompt eval`). Decode covers the 255 output tokens after the first. Ordinary cells are medians of four runs, DFlash2 cells one run each.
+At `8b36663`, Citri processed each 65,024-token prompt from an empty cache in a 262,144-token window on one RX 7900 XTX. Rates are tokens/s from unprofiled greedy runs. Prefill covers the full prompt (`prompt eval`). Decode covers the 255 output tokens after the first. Ordinary cells are medians of four runs, DFlash2 cells one run each.
+
+| Workload | Prefill | Decode | Prefill (DFlash2) | Decode (DFlash2) |
+| --- | ---: | ---: | ---: | ---: |
+| English | 4,568.1 | 197.46 | 4,571.6 | 230.70 |
+| Python | 4,565.9 | 197.62 | 4,574.9 | 362.63 |
+
+All responses returned the three requested codes, and DFlash2's were identical to ordinary decode's. Ordinary decode runs gave 188.2–197.7 tokens/s on English and 196.7–198.0 on Python; the first run of each was the slowest. Since `20cdbe4`, the CPU polls for the end of short runs instead of sleeping, which keeps one core busy during decode. `7b7f40e`, the commit before these changes, gave 219.65 tokens/s on English and 332.41 on Python with DFlash2 in the same session, with the same responses (one run each).
+
+### Results at `595609a`
+
+The same runs at `595609a` gave these rates.
 
 | Workload | Prefill | Decode | Prefill (DFlash2) | Decode (DFlash2) |
 | --- | ---: | ---: | ---: | ---: |
@@ -78,18 +89,18 @@ Both prompts ask for the same three codes from inventory records, then request e
 
 ## Reproduce the IQ3_XXS results
 
-Build Citri and download the two IQ3_XXS model shards as described in the [README](README.md#build). From the repository root, set `model` to the first shard and `draft_gguf` to the Q8_0 DFlash2 drafter. The README uses Strata’s frozen 65,024-token trial-zero prompts, which are in `benchmarks/strata`, in the default 262,144-token window. Run each mode sequentially. The `english` and `python` presets use greedy decoding, a 256-token output limit and the automatic prefill batch.
+Build Citri as described in the [README](README.md#building-manually) and run the commands from the repository root. Without `--model` and `--draft`, `bin/citri-bench` uses the server's default IQ3_XXS model and DFlash2 drafter from the Hugging Face cache. The commands below that name files take the first model shard in `model` and a Q8_0 or BF16 drafter, which give the same results, in `draft_gguf`. The README uses Strata’s frozen 65,024-token trial-zero prompts, which are in `benchmarks/strata`, in the default 262,144-token window. Run each mode sequentially. The `english` and `python` presets use greedy decoding, a 256-token output limit and the automatic prefill batch.
 
 ```sh
 target=iq3
 context=262144
 for prompt in english python; do
-    bin/citri-bench ordinary --model "$model" --prompt "$prompt" --context-size "$context" --label "$target-$context-$prompt-ordinary"
-    bin/citri-bench dflash --model "$model" --draft "$draft_gguf" --prompt "$prompt" --context-size "$context" --label "$target-$context-$prompt-dflash"
+    bin/citri-bench ordinary --prompt "$prompt" --context-size "$context" --label "$target-$context-$prompt-ordinary"
+    bin/citri-bench dflash --prompt "$prompt" --context-size "$context" --label "$target-$context-$prompt-dflash"
 done
 ```
 
-For the 64K-window comparison, set `context=65536` and repeat the generation loop. For Q4, also set `target=q4` and point `model` to the first UD-Q4_K_M shard. Both targets use the same Q8_0 drafter. Each label saves a response and timing log under `build/iterate/`.
+For the 64K-window comparison, set `context=65536` and repeat the generation loop. For Q4, also set `target=q4`, and add `--model` with the first UD-Q4_K_M shard and `--draft "$draft_gguf"` to the commands. Both targets use the same drafter. Each label saves a response and timing log under `build/iterate/`.
 
 For the near-full-window runs, start with the 262,144-token fixtures. Omit records 1 through 24 to leave room for generation while preserving all three retrieval codes and the final instruction.
 
