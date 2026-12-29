@@ -133,10 +133,10 @@ class ServerTest < Minitest::Test
   end
 
   def test_stream_reports_inference_io_errors
-    socket = StringIO.new
-    _, _, body = @server.send(:stream_response,{},false,false,nil,-> { raise IOError, 'spill failed' },Citri::OpenAI::Timings.new, nil)
-    _,log = capture_io { body.call(socket) }
-    assert_includes log,'spill failed'
+    socket, errors = StringIO.new, StringIO.new
+    _, _, body = @server.send(:stream_response,{'rack.errors'=>errors},{},false,false,nil,-> { raise IOError, 'spill failed' },Citri::OpenAI::Timings.new, nil)
+    body.call(socket)
+    assert_includes errors.string,'spill failed'
     assert_includes socket.string,'Inference failed'
   end
 

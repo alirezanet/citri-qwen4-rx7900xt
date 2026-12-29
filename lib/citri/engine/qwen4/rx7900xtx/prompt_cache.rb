@@ -178,9 +178,7 @@ class Citri::Engine::Qwen4::RX7900XTX
       return if available >= bytes
       region = movable_region
       unless region && available + region.bytes >= bytes
-        message = "GPU memory is full: an image needs #{bytes / 2**20} MiB and #{available / 2**20} MiB are free"
-        warn "error: refusing an image: #{message}"
-        raise ArgumentError, message
+        raise ArgumentError, "GPU memory is full: an image needs #{bytes / 2**20} MiB and #{available / 2**20} MiB are free"
       end
       warn "moving the session's K/V out of GPU memory for the image encoder"
       tokens = @target.position
