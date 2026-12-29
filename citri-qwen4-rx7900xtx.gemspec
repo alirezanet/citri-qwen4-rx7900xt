@@ -5,7 +5,7 @@ Gem::Specification.new do |s|
   s.version = '0.2.1'
   s.summary = 'Citri engine for Qwen4-35B-A3B on the Radeon RX 7900 XTX (Vulkan, RDNA3)'
   s.description = 'Installing builds the engine: it fetches the pinned llama.cpp and Qwen4 LangFix commits and needs ' \
-                  'Git with Git LFS, CMake, C and C++ compilers with OpenMP, Vulkan headers and loader, glslc, SPIR-V Tools and unzip.'
+                  'Git with Git LFS, CMake, C and C++ compilers with OpenMP, Vulkan headers and loader, glslc, SPIR-V Headers, SPIR-V Tools and unzip.'
   s.authors = ['Kazuho Oku']
   s.license = 'MIT'
   s.homepage = 'https://github.com/kazuho/citri-qwen4-rx7900xtx'
