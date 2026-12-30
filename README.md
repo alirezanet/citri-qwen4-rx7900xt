@@ -4,24 +4,7 @@ This Windows port of **Citri 0.2.2** runs Qwen4-35B-A3B on the **20 GB AMD Radeo
 
 [Build on Windows](WINDOWS.md#build) · [Run the API](WINDOWS.md#run-the-api) · [Reproduce the benchmark](WINDOWS.md#agent-benchmark)
 
-## Recommended settings for coding agents
-
-For long conversations with tool calls, the **256K agent preset** delivered **180.8 tok/s** on cached requests in our [41K-token benchmark](#rx-7900-xt-measurements). The launcher does not select this preset automatically.
-
-| Environment variable | Launcher default | Tested agent preset |
-| --- | ---: | ---: |
-| `CITRI_CONTEXT` | 220,000 | 262,144 |
-| `CITRI_DRAFT_WIDTH` | 8 | 4 |
-| `CITRI_DRAFT_CONFIDENCE` | 0.35 | 0.50 |
-
-After setting the [model and draft paths](WINDOWS.md#run-the-api), run these commands from the checkout in MSYS2 UCRT64:
-
-```bash
-export CITRI_CONTEXT=262144 CITRI_DRAFT_WIDTH=4 CITRI_DRAFT_CONFIDENCE=0.50
-ruby -I../citri/lib -Ilib windows/service.rb
-```
-
-The default API base is `http://127.0.0.1:7072/v1` and the model ID is `qwen4`. The draft settings only apply when `CITRI_DRAFT` is set. If other applications need more VRAM, reduce the context capacity first.
+The Windows launcher defaults to a **262,144-token context**. With a DFlash2 draft model, it uses width **4** and confidence **0.50**. If other apps need more VRAM, [lower the context limit](WINDOWS.md#launcher-settings).
 
 ## What changes on the XT?
 
@@ -40,8 +23,8 @@ The [synthetic benchmark](benchmarks/agent.py) covers code review, patch writing
 
 | Draft width / confidence | Median streamed decode (tok/s) | Cached request throughput (tok/s) | Mean cached time per reply |
 | --- | ---: | ---: | ---: |
-| 8 / 0.35 (launcher default) | 171.2 | 165.7 | 3.09 s |
-| 4 / 0.50 (agent preset) | 187.7 | 180.8 | 2.83 s |
+| 8 / 0.35 (baseline) | 171.2 | 165.7 | 3.09 s |
+| 4 / 0.50 (Windows default) | 187.7 | 180.8 | 2.83 s |
 
 Streamed decode measures first to last output, including reasoning. Cached throughput divides total output by total request time across 22 warm turns per configuration, including prompt processing but excluding external tools. Each run also includes a cold-prefix request. This measures speed, not task completion or code quality. Lowering the draft width can slow predictable code generation.
 

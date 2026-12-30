@@ -1,4 +1,10 @@
 # Service entry point for the Windows build. No changes to Citri core.
+# PromptCache reads these settings when the engine is loaded.
+if $PROGRAM_NAME == __FILE__
+  ENV['CITRI_DRAFT_WIDTH'] ||= '4'
+  ENV['CITRI_DRAFT_CONFIDENCE'] ||= '0.50'
+end
+
 require 'citri/server'
 require 'citri/engine/qwen4/rx7900xtx'
 require 'webrick'
@@ -38,7 +44,7 @@ module CitriWindows
     raise ArgumentError, 'idle timeout must be nonnegative' if idle.negative?
     peers = peer_filter(ENV.fetch('CITRON_ALLOWED_PEERS','127.0.0.1,::1'))
     engine = Citri::Engine::Qwen4::RX7900XTX.new(model: ENV.fetch('CITRI_MODEL'), model_id: ENV.fetch('CITRI_MODEL_ID','qwen4'),
-      draft: ENV['CITRI_DRAFT'], mmproj: ENV['CITRI_MMPROJ'], context_size: Integer(ENV.fetch('CITRI_CONTEXT','220000')),
+      draft: ENV['CITRI_DRAFT'], mmproj: ENV['CITRI_MMPROJ'], context_size: Integer(ENV.fetch('CITRI_CONTEXT','262144')),
       gpu_sessions: 1, parallel: 1, reasoning: 'high', temperature: 1.0, top_p: 0.95, top_k: 20,
       min_p: 0, presence_penalty: 0, repetition_penalty: 1.0, cache_storage: :ram, cache_size: Integer(ENV.fetch('CITRI_CACHE_MIB','8192')))
     engine.extend(Slots)

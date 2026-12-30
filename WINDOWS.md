@@ -34,7 +34,24 @@ export CITRI_MMPROJ='D:/models/mmproj-Qwen4-35B-A3B-BF16.gguf' # optional
 ruby -I../citri/lib -Ilib windows/service.rb
 ```
 
-Defaults: `CITRI_HOST=127.0.0.1`, `CITRI_PORT=7072`, `CITRI_MODEL_ID=qwen4`, `CITRI_CONTEXT=220000`, `CITRI_CACHE_MIB=8192`, `CITRI_IDLE_SECONDS=900` (0 disables idle release), `CITRI_DRAFT_WIDTH=8` (2/4/8), `CITRI_DRAFT_CONFIDENCE=0.35` (0–1). `CITRON_ALLOWED_PEERS` is a comma-separated list of exact socket addresses, defaulting to loopback. No authentication or TLS: keep it private. By default this serves only the API. To enable chat at `/`, point `CITRI_UI` at a trusted, dedicated llama.cpp chat `dist` folder containing `index.html`. All files in that folder are served; never point it at a source or model directory. `/slots` reports residency; `timings` on completions includes prompt, decode and draft counts. Use `none` or `off` to disable reasoning, `medium` maps to `high`.
+## Launcher settings
+
+The Windows launcher serves model `qwen4` at `http://127.0.0.1:7072/v1` by default. Set environment variables before starting `windows/service.rb` to override these values.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CITRI_CONTEXT` | `262144` | Context capacity in tokens (256K) |
+| `CITRI_DRAFT_WIDTH` | `4` | DFlash2 width: 2, 4 or 8 |
+| `CITRI_DRAFT_CONFIDENCE` | `0.50` | DFlash2 confidence threshold: 0 to 1 |
+| `CITRI_CACHE_MIB` | `8192` | Prompt cache in system RAM (MiB) |
+| `CITRI_IDLE_SECONDS` | `900` | Seconds before GPU release; 0 disables it |
+| `CITRI_HOST` | `127.0.0.1` | Listen address |
+| `CITRI_PORT` | `7072` | Listen port |
+| `CITRI_MODEL_ID` | `qwen4` | API model name |
+
+With the model and drafter above at 256K, total dedicated GPU memory use on the test PC was about 18.6 GiB of 20 GiB, including other applications. If VRAM is tight, try `export CITRI_CONTEXT=220000` before launching. The draft settings only apply when `CITRI_DRAFT` is set.
+
+`CITRON_ALLOWED_PEERS` is a comma-separated list of exact socket addresses, defaulting to loopback. No authentication or TLS: keep it private. By default this serves only the API. To enable chat at `/`, point `CITRI_UI` at a trusted, dedicated llama.cpp chat `dist` folder containing `index.html`. All files in that folder are served; never point it at a source or model directory. `/slots` reports residency; `timings` on completions includes prompt, decode and draft counts. Use `none` or `off` to disable reasoning, `medium` maps to `high`.
 
 On RX 7900 XT with the tested Windows driver both maxBufferSize and maxMemoryAllocationSize are 2 GiB. Keep K/V inside the per-graph arenas, one live GPU session, RAM parking for other prompts and CPU vision rather than Linux sysfs-based GPU swapping. A parked session must fit the RAM budget. First use after idle reloads the graphs. Do not start a second benchmark while the production model is resident.
 
@@ -52,11 +69,7 @@ Use a nonempty plain-text prompt well inside the window. Expect all 29 accepted-
 
 ## Agent benchmark
 
-For the agent preset, set these before launching the server:
-
-```bash
-export CITRI_CONTEXT=262144 CITRI_DRAFT_WIDTH=4 CITRI_DRAFT_CONFIDENCE=0.50
-```
+Set `CITRI_DRAFT` as shown above and use the launcher defaults for the 4 / 0.50 run. To reproduce the 8 / 0.35 baseline, set `export CITRI_DRAFT_WIDTH=8 CITRI_DRAFT_CONFIDENCE=0.35` before starting a fresh server. Keep `CITRI_CONTEXT=262144` for both runs.
 
 From the checkout in a second shell with Python 3.10+:
 
