@@ -5,6 +5,11 @@
 #include <errno.h>
 #include <unistd.h>
 
+#ifdef _WIN32
+#define pread rb_w32_pread
+#define pwrite rb_w32_pwrite
+#endif
+
 typedef struct {
     VALUE owner;
     void *address;
@@ -157,6 +162,9 @@ void citri_transfer_file(int fd, int64_t pos, char *p, size_t left, int restore,
 
 // The engine class is defined in Ruby before this library loads; its native
 // classes nest under it so that other engines' libraries can coexist.
+#ifdef _WIN32
+__declspec(dllexport)
+#endif
 void Init_citri_qwen4_rx7900xtx(void) {
     VALUE citri = rb_path2class("Citri::Engine::Qwen4::RX7900XTX");
     buffer_class = rb_define_class_under(citri, "Buffer", rb_cObject);

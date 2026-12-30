@@ -14,6 +14,9 @@ desc 'Build the Ruby extension with statically linked llama.cpp and ggml'
 # GGML_NATIVE is explicit: gem install sets SOURCE_DATE_EPOCH, which turns it off.
 task native: :submodule do
   options = []
+  if Gem.win_platform?
+    options << "-DRUBY_LIBRARY=#{File.join(RbConfig::CONFIG.fetch('libdir'), RbConfig::CONFIG.fetch('LIBRUBY'))}"
+  end
   %w[RUBY_HEADER_DIR RUBY_ARCH_HEADER_DIR].each do |key|
     options << "-D#{key}=#{ENV.fetch(key)}" if ENV.key?(key)
   end

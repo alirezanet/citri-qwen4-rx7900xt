@@ -119,7 +119,12 @@ class Citri::Engine::Qwen4::RX7900XTX
                     .reject { |image| request&.embeddings&.key?(image.index) }
       todo.each do |image|
         bytes = request&.bytes&.[](image.index) or raise KeyError, 'the request did not send this image'
-        embeddings, = Vision.encode(encoder, bytes)
+        # Windows service uses the CPU handle; Linux GPU handoff relies on sysfs.
+        embeddings, = if Gem.win_platform?
+          @lock.synchronize { Vision.encode(@handle, bytes) }
+        else
+          Vision.encode(encoder, bytes)
+        end
         raise 'the encoder gave a different token count' unless embeddings.bytesize == image.count*@width*4
         request.embeddings[image.index] = embeddings
       end

@@ -55,7 +55,7 @@ class Citri::Engine::Qwen4::RX7900XTX
             args[:taps] = [] if options[:taps]
           end
           graph = new(model,slice,capacity,batch:batch,checkpoints:false,**args)
-          break if graph.arena_bytes > 0xffff_ffff
+          break if graph.arena_bytes > MAX_ARENA_BYTES
           if graph.ple_input && graph.ple_input >> 30 == 1
             i = slice.index { |layer| model.metadata.fetch('qwen4exp.ple.layers').include?(layer) }
             if i && i.positive?
@@ -204,7 +204,7 @@ class Citri::Engine::Qwen4::RX7900XTX
       end
       if @shared_scratch
         @scratch_bytes = (stop-(1 << 30))*4
-        raise RangeError, 'scratch exceeds the storage buffer limit' if @scratch_bytes > 0xffff_ffff
+        raise RangeError, 'scratch exceeds the storage buffer limit' if @scratch_bytes > MAX_ARENA_BYTES
         stop = private_end
       end
       [locations,stop]

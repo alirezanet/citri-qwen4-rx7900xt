@@ -15,7 +15,7 @@ class Citri::Engine::Qwen4::RX7900XTX
     end
 
     def self.build(model, draft, capacity, langfix: false, looped: nil)
-      drafter = DraftGraph.new(draft,8,target:model) if draft
+      drafter = DraftGraph.new(draft,DRAFT_WIDTH,target:model) if draft
       # Record the long-prompt schedules once; the same graphs accept short tails.
       graphs = Qwen4Verifier.graphs(model,capacity,langfix:langfix,taps:drafter ? drafter.taps : [],batch:Qwen4.prefill_batch(looped: looped),
                                     ordinary:!drafter,looped:looped,device_features:true)
@@ -94,7 +94,10 @@ class Citri::Engine::Qwen4::RX7900XTX
 
     # Allocates the device state, so that a context the card cannot hold fails
     # before the first request.
-    def allocate(sampling) = bind(prepare_sampling(sampling, []), 0)
+    def allocate(sampling)
+      bind(prepare_sampling(sampling, []), 0)
+      @last_activity = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
 
     # The VRAM that the image encoder could have, moving the session's K/V out.
     def room_for_images = Compute.vram_available(@gpu_index) + (movable_region&.bytes || 0)
@@ -123,8 +126,35 @@ class Citri::Engine::Qwen4::RX7900XTX
     # session.
     def movable_region = (kv_region if @resident_sessions == 1 && kv_region && !kv_region.released?)
 
-    # The sessions that the GPU holds: as many as asked, or as fit beside the
-    # image encoder. arenas: the bytes that the graphs take, with one session.
+    # Windows: keep K/V in each graph's arena. A combined sparse
+    # allocation at long context exceeds the driver allocation limit.
+    def self.session_plan(&plan) = Gem.win_platform? ? nil : plan
+    DRAFT_WIDTH = Integer(ENV.fetch('CITRI_DRAFT_WIDTH', '8'))
+    DRAFT_CONFIDENCE = Float(ENV.fetch('CITRI_DRAFT_CONFIDENCE', '0.35'))
+    raise ArgumentError, 'draft width must be 2, 4 or 8' unless [2,4,8].include?(DRAFT_WIDTH)
+    raise ArgumentError, 'draft confidence out of range' unless DRAFT_CONFIDENCE.between?(0,1)
+
+    public
+    def resident? = !@target.nil?
+
+    def generate(...)
+      super
+    ensure
+      @last_activity = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    def release_if_idle(seconds)
+      @gpu.if_idle do
+        next false unless resident? && @last_activity && Process.clock_gettime(Process::CLOCK_MONOTONIC) - @last_activity >= seconds
+        next false unless @resident_sessions == 1
+        park unless @saved || live_position.zero?
+        release_graph
+        @images&.close_gpu
+        true
+      end
+    end
+
+    private
     def plan_sessions(arenas, session)
       return @resident_sessions if @planned
       @planned = true
@@ -154,7 +184,7 @@ class Citri::Engine::Qwen4::RX7900XTX
       draft = build.draft
       Qwen4Verifier.open(@model,@capacity,gpu_index:@gpu_index,batch:Qwen4.prefill_batch(looped: @looped),looped:@looped,graphs:build.graphs,
                          lifetime:@lifetime,
-                         kv_slots:->(bytes,session) { plan_sessions(bytes+(draft&.arena_bytes || 0),session) }) do |target|
+                         kv_slots:self.class.session_plan { |bytes,session| plan_sessions(bytes+(draft&.arena_bytes || 0),session) }) do |target|
         @target = target
         target.images = @images if @images
         draft&.run(buffers:target.draft_buffers,lifetime:@lifetime,
@@ -163,7 +193,7 @@ class Citri::Engine::Qwen4::RX7900XTX
       # The upload clears the state of the first one.
       (1...@resident_sessions).each { |other| @target.rewind(0,nil,slot:other) }
       @target.use(0)
-      if @images
+      if @images && !Gem.win_platform?
         @vram = VRAMCounter.new(Compute.pci_address(@target.context))
         @images.gpu_address = @vram.address
         @images.gate = method(:make_room)
@@ -265,9 +295,9 @@ class Citri::Engine::Qwen4::RX7900XTX
       @drafter&.inject(boundary,1,defer:true)
       timings&.finish_prompt
       if @drafter
-        adaptive = DFlash2::AdaptiveWindow.new if sampling.greedy_throughout?
-        _,_,drafted,accepted, = DFlash2.decode(@target,@drafter,@vocab,token,limit,@capacity,8,sampling,rng,
-                                               Random.new(seed ^ 0x85ebca6b),0.35,adaptive,between:between,&emit)
+        adaptive = DFlash2::AdaptiveWindow.new if sampling.greedy_throughout? && DRAFT_WIDTH == 8
+        _,_,drafted,accepted, = DFlash2.decode(@target,@drafter,@vocab,token,limit,@capacity,DRAFT_WIDTH,sampling,rng,
+                                               Random.new(seed ^ 0x85ebca6b),DRAFT_CONFIDENCE,adaptive,between:between,&emit)
         timings&.record_drafts(drafted,accepted)
       else
         limit.times do |i|

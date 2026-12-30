@@ -27,6 +27,8 @@ target_include_directories(citri_qwen4_rx7900xtx PRIVATE "${root}/src" "${llama_
 target_link_libraries(citri_qwen4_rx7900xtx PRIVATE mtmd llama ggml Vulkan::Vulkan OpenMP::OpenMP_C)
 set_target_properties(citri_qwen4_rx7900xtx PROPERTIES PREFIX "" SUFFIX ".${RUBY_DLEXT}"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(WIN32)
+    target_link_libraries(citri_qwen4_rx7900xtx PRIVATE "${RUBY_LIBRARY}")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(citri_qwen4_rx7900xtx PRIVATE "LINKER:--exclude-libs,ALL")
 endif()

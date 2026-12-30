@@ -63,6 +63,7 @@ class Citri::Engine::Qwen4::RX7900XTX
     @parallel = integer('parallel', parallel)
     raise ArgumentError, 'parallel must be positive' unless @parallel.positive?
     gpu_sessions = integer('gpu-sessions', gpu_sessions) if gpu_sessions
+    raise ArgumentError, 'Windows supports one GPU session' if Gem.win_platform? && gpu_sessions.to_i > 1
     raise ArgumentError, 'gpu-sessions must be positive' if gpu_sessions && !gpu_sessions.positive?
     raise ArgumentError, 'a looped adapter allows one of the --gpu-sessions' if looped && gpu_sessions.to_i > 1
     warn 'warning: --cache-sessions is deprecated and has no effect; --cache-size limits the prompt cache' if cache_sessions
@@ -94,7 +95,7 @@ class Citri::Engine::Qwen4::RX7900XTX
     @cache = PromptCache.new(@model,@vocab,@context_size,draft:draft,looped:looped,langfix:langfix,gpu_index:gpu_index,
                              ram_mib:budget,storage:storage,images:@images,gpu_sessions:gpu_sessions,build:build)
     @cache.allocate(@defaults)
-    if @images && (room = @cache.room_for_images) < @images.gpu_bytes
+    if @images && !Gem.win_platform? && (room = @cache.room_for_images) < @images.gpu_bytes
       @vision_off = "images are off: the image encoder needs #{@images.gpu_bytes / 2**20} MiB of GPU memory and " \
                     "#{room / 2**20} MiB are free"
       warn "warning: #{@vision_off}"
@@ -156,6 +157,8 @@ class Citri::Engine::Qwen4::RX7900XTX
       effort = @reasoning
       effort = kwargs['enable_thinking'] ? 'high' : 'off' if kwargs.key?('enable_thinking')
       effort = data['reasoning_effort'] if data['reasoning_effort']
+      effort = 'off' if effort == 'none'
+      effort = 'high' if effort == 'medium'
     end
     sampling = Sampling.new(reasoning: effort, draft: @draft, **@sampling_options.merge(request.sampling))
     conversation = Chat.new(data['messages'], data.fetch('tools',[]), data.fetch('tool_choice','auto')) if request.chat
