@@ -130,10 +130,10 @@ build/qwen4_norm_prepare.spv: shaders/qwen4_norm_prepare.comp shaders/wave_sum64
 
 all: build/qwen4_verify_delta.spv build/qwen4_delta_commit.spv
 
-build/qwen4_verify_delta.spv: shaders/qwen4_delta_prompt.comp shaders/wave_sum64.glsl | build
+build/qwen4_verify_delta.spv: shaders/qwen4_delta_scalar.comp | build
 	glslc --target-env=vulkan1.3 -DVERIFY_ROWS -O $< -o $@
 
-build/qwen4_delta_commit.spv: shaders/qwen4_delta_prompt.comp shaders/wave_sum64.glsl | build
+build/qwen4_delta_commit.spv: shaders/qwen4_delta_scalar.comp | build
 	glslc --target-env=vulkan1.3 -DCOMMIT -O $< -o $@
 
 build/qwen4_delta_prompt.spv build/qwen4_router_prompt.spv: build/%.spv: shaders/%.comp shaders/wave_sum64.glsl | build
