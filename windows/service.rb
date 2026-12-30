@@ -1,4 +1,4 @@
-# API-only service entry point for the Windows build. No changes to Citri core.
+# Service entry point for the Windows build. No changes to Citri core.
 require 'citri/server'
 require 'citri/engine/qwen4/rx7900xtx'
 require 'webrick'
@@ -18,6 +18,19 @@ module CitriWindows
     end
   end
 
+  def self.app(engine, host, ui)
+    if ui
+      raise ArgumentError, 'CITRI_UI needs a chat distribution with index.html' unless File.file?(File.join(ui, 'index.html'))
+      return Citri::Server.app(engine, ui, host: host)
+    end
+    lambda do |env|
+      if Citri::Server.loopback?(host) && !Citri::Server.local_authority?(env['HTTP_HOST'])
+        next [400, {'content-type' => 'text/plain'}, ['Invalid Host']]
+      end
+      engine.call(env)
+    end
+  end
+
   def self.run
     host = ENV.fetch('CITRI_HOST','127.0.0.1')
     port = Integer(ENV.fetch('CITRI_PORT','7072'))
@@ -29,12 +42,7 @@ module CitriWindows
       gpu_sessions: 1, parallel: 1, reasoning: 'high', temperature: 1.0, top_p: 0.95, top_k: 20,
       min_p: 0, presence_penalty: 0, repetition_penalty: 1.0, cache_storage: :ram, cache_size: Integer(ENV.fetch('CITRI_CACHE_MIB','8192')))
     engine.extend(Slots)
-    app = lambda do |env|
-      if Citri::Server.loopback?(host) && !Citri::Server.local_authority?(env['HTTP_HOST'])
-        next [400, {'content-type' => 'text/plain'}, ['Invalid Host']]
-      end
-      engine.call(env)
-    end
+    app = self.app(engine, host, ENV['CITRI_UI'])
     timer = Thread.new do
       loop do
         sleep [idle, 5].min

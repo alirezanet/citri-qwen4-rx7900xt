@@ -1,4 +1,6 @@
-# Citri benchmarks
+# Upstream Citri benchmarks
+
+For the **RX 7900 XT on Windows**, see [our XT measurements](README.md#rx-7900-xt-measurements). The upstream results below are separate.
 
 ## IQ3_XXS with 65,024 input tokens in a 256K window
 

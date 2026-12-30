@@ -1,4 +1,4 @@
-# Citri on Windows (development branch)
+# Citri on Windows 11 · Radeon RX 7900 XT
 
 This branch starts at `kazuho/citri-qwen4-rx7900xtx` commit `0d22e4bf278b8663312805eb6a28eb60626629f6`, not the legacy portable Citron ABI. It adapts Windows mappings, prefetch and the arena cap from `rekaXua/citron_windows`. Use the matching engine, native extension, shaders and separate Citri core together. Never overlay this tree on a Citron installation.
 
@@ -34,6 +34,6 @@ export CITRI_MMPROJ='D:/models/mmproj-Qwen4-35B-A3B-BF16.gguf' # optional
 ruby -I../citri/lib -Ilib windows/service.rb
 ```
 
-Defaults: `CITRI_HOST=127.0.0.1`, `CITRI_PORT=7072`, `CITRI_MODEL_ID=qwen4`, `CITRI_CONTEXT=220000`, `CITRI_CACHE_MIB=8192`, `CITRI_IDLE_SECONDS=900` (0 disables idle release), `CITRI_DRAFT_WIDTH=8` (2/4/8), `CITRI_DRAFT_CONFIDENCE=0.35` (0–1). `CITRON_ALLOWED_PEERS` is a comma-separated list of exact socket addresses, defaulting to loopback. No authentication or TLS: keep it private. This entry point serves the API only, not the web UI. `/slots` reports residency; `timings` on completions includes prompt, decode and draft counts. Use `none` or `off` to disable reasoning, `medium` maps to `high`.
+Defaults: `CITRI_HOST=127.0.0.1`, `CITRI_PORT=7072`, `CITRI_MODEL_ID=qwen4`, `CITRI_CONTEXT=220000`, `CITRI_CACHE_MIB=8192`, `CITRI_IDLE_SECONDS=900` (0 disables idle release), `CITRI_DRAFT_WIDTH=8` (2/4/8), `CITRI_DRAFT_CONFIDENCE=0.35` (0–1). `CITRON_ALLOWED_PEERS` is a comma-separated list of exact socket addresses, defaulting to loopback. No authentication or TLS: keep it private. By default this serves only the API. To enable chat at `/`, point `CITRI_UI` at a trusted, dedicated llama.cpp chat `dist` folder containing `index.html`. All files in that folder are served; never point it at a source or model directory. `/slots` reports residency; `timings` on completions includes prompt, decode and draft counts. Use `none` or `off` to disable reasoning, `medium` maps to `high`.
 
 On RX 7900 XT with the tested Windows driver both maxBufferSize and maxMemoryAllocationSize are 2 GiB. Keep K/V inside the per-graph arenas, one live GPU session, RAM parking for other prompts and CPU vision rather than Linux sysfs-based GPU swapping. A parked session must fit the RAM budget. First use after idle reloads the graphs. Do not start a second benchmark while the production model is resident.
