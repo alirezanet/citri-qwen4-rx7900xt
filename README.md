@@ -10,15 +10,22 @@ This fork targets the **20 GB AMD Radeon RX 7900 XT** on Windows. It runs Qwen4-
 
 ## RX 7900 XT measurements
 
-Windows 11, Ryzen 7 7800X3D, 64 GB RAM, GSQ-RCO-IQ3_XXS target, BF16 n-gram table, Q8_0 DFlash2, 220,000-token capacity. Medians of three warm runs on one machine; these are not guaranteed speeds.
+Windows 11, Ryzen 7 7800X3D, RX 7900 XT (20 GB), 64 GB RAM, GSQ-RCO-IQ3_XXS, BF16 n-gram and Q8_0 DFlash2. These are measurements on one machine, not guaranteed rates.
 
-| Workload | Tokens/s |
-| --- | ---: |
-| Prefill · 9,285 uncached tokens, repeated text with a retrieval question | 3,742 |
-| Decode · C# LRU cache, 384 output tokens | 305 |
-| Decode · creative writing, 384 output tokens | 151 |
+### Agent workload · 0.2.2, 262,144-token capacity
 
-Generation used short prompts, reasoning off, temperature 1, top-p 0.95, top-k 20 and seed 42. A separate 71,070-token retrieval test recovered all three codes. The configured window size is not a full-window accuracy test. Draft acceptance, context and workload affect speed.
+[Reproduce the benchmark](WINDOWS.md#agent-benchmark). Synthetic repository review, patch, tests and debugging with high reasoning, a tool schema, a fixed tool result and about 41K prompt tokens. Two runs per configuration, in 8/4/4/8 order; each run uses three seeds and twelve 512-token generations. The tool selection checks are separate. No generated code is executed.
+
+| Draft width / confidence | Median streamed decode (tok/s) | Cached request throughput (tok/s) | Mean cached time per reply |
+| --- | ---: | ---: | ---: |
+| 8 / 0.35 (launcher default) | 171.2 | 165.7 | 3.09 s |
+| 4 / 0.50 (agent preset) | 187.7 | 180.8 | 2.83 s |
+
+Streamed decode measures first to last output, including reasoning. Cached throughput divides total output by total request time across 22 warm turns per configuration, including prompt processing but excluding external tools. Each run also includes a cold-prefix request. This measures speed, not task completion or code quality. Lowering the draft width can slow predictable code generation.
+
+### Short prompts · historical 0.2.1 baseline
+
+At 220,000-token capacity with reasoning off, temperature 1, top-p 0.95, top-k 20 and seed 42, median decode across three warm runs was **305 tok/s** for a C# LRU cache and **151 tok/s** for creative writing (384 tokens each). The C# result is not an agent throughput estimate. A separate 9,285-token retrieval prompt processed at 3,742 tok/s. The configured window size is not a full-window accuracy test.
 
 ## Project lineage
 

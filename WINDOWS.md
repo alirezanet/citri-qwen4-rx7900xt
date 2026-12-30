@@ -1,6 +1,6 @@
 # Citri on Windows 11 · Radeon RX 7900 XT
 
-This branch starts at `kazuho/citri-qwen4-rx7900xtx` commit `0d22e4bf278b8663312805eb6a28eb60626629f6`, not the legacy portable Citron ABI. It adapts Windows mappings, prefetch and the arena cap from `rekaXua/citron_windows`. Use the matching engine, native extension, shaders and separate Citri core together. Never overlay this tree on a Citron installation.
+This branch integrates `kazuho/citri-qwen4-rx7900xtx` commit `4a4df301d6aa39b0cb0f4c8f291ebb8f0b4c2734`, not the legacy portable Citron ABI. It adapts Windows mappings, prefetch and the arena cap from `rekaXua/citron_windows`. Use the matching engine, native extension, shaders and separate Citri core together. Never overlay this tree on a Citron installation.
 
 ## Build
 
@@ -10,7 +10,7 @@ Use Git for Windows with Git LFS. From the engine checkout in Git Bash:
 git submodule update --init --depth 1
 git -C deps/qwen4-langfix lfs pull
 git clone https://github.com/kazuho/citri.git ../citri
-git -C ../citri checkout --detach 295acf5fd33800c6a5705dc2417d01bf3614a16d
+git -C ../citri checkout --detach 69fa45c8c9153dab076817094bed06c90f54a391
 ```
 
 In an up-to-date MSYS2 **UCRT64** shell, from this checkout:
@@ -37,3 +37,32 @@ ruby -I../citri/lib -Ilib windows/service.rb
 Defaults: `CITRI_HOST=127.0.0.1`, `CITRI_PORT=7072`, `CITRI_MODEL_ID=qwen4`, `CITRI_CONTEXT=220000`, `CITRI_CACHE_MIB=8192`, `CITRI_IDLE_SECONDS=900` (0 disables idle release), `CITRI_DRAFT_WIDTH=8` (2/4/8), `CITRI_DRAFT_CONFIDENCE=0.35` (0–1). `CITRON_ALLOWED_PEERS` is a comma-separated list of exact socket addresses, defaulting to loopback. No authentication or TLS: keep it private. By default this serves only the API. To enable chat at `/`, point `CITRI_UI` at a trusted, dedicated llama.cpp chat `dist` folder containing `index.html`. All files in that folder are served; never point it at a source or model directory. `/slots` reports residency; `timings` on completions includes prompt, decode and draft counts. Use `none` or `off` to disable reasoning, `medium` maps to `high`.
 
 On RX 7900 XT with the tested Windows driver both maxBufferSize and maxMemoryAllocationSize are 2 GiB. Keep K/V inside the per-graph arenas, one live GPU session, RAM parking for other prompts and CPU vision rather than Linux sysfs-based GPU swapping. A parked session must fit the RAM budget. First use after idle reloads the graphs. Do not start a second benchmark while the production model is resident.
+
+## Windows precision check
+
+Use `bash windows/build.sh`, not just `rake compile`. After workspace generation the Windows build uses SPIRV-Tools to mark floating-point operations in selected decode, projection and feed-forward shaders `NoContraction`. It preserves explicit FMA instructions and validates each module. This addresses an observed mismatch between batched verification and sequential decoding on driver 32.0.32031.5009, even after the upstream DeltaNet update. Rebuild and recheck when changing the driver, toolchain or shader set.
+
+With the API unloaded and the model path set, run from UCRT64:
+
+```bash
+ruby -I../citri/lib -Ilib diagnostics/bench-qwen4-verifier --context-size 262144 "$CITRI_MODEL" prompt.txt
+```
+
+Use a nonempty plain-text prompt well inside the window. Expect all 29 accepted-prefix cases to match, including full next-token logits. Test multiple prompt lengths. This is a regression check, not a proof of equality for every input. Use the RAM cache on Windows: upstream file-spill tests that unlink an open file fail on this platform.
+
+## Agent benchmark
+
+For the agent preset, set these before launching the server:
+
+```bash
+export CITRI_CONTEXT=262144 CITRI_DRAFT_WIDTH=4 CITRI_DRAFT_CONFIDENCE=0.50
+```
+
+From the checkout in a second shell with Python 3.10+:
+
+```bash
+python -B benchmarks/test_agent.py
+python -B benchmarks/agent.py --port 7072 --seeds 42 314 610
+```
+
+Use an idle, freshly launched server per run. The script contacts loopback only. It checks read-file tool selection and then replays a synthetic tool result with a shared build log. It never reads a real repository or executes a tool. `warm_tps` includes requests reusing more than 90% of input. `median_stream` also includes the first long request, but measures only the output interval. Check `warm_count`, the individual token counts and `tool_success` before comparing. If a prior run left a warm prefix, restart the test server. Keep model, driver and seeds fixed; alternate configurations to reduce ordering effects.
