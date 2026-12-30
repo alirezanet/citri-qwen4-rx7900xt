@@ -65,9 +65,12 @@ module Citron
     attr_reader :cached_tokens
 
     def initialize(model, vocab, capacity, draft: nil, looped: nil, langfix: false, gpu_index: nil, sessions: 4, ram_mib: 8192,
-                   storage: :ram, images: nil)
+                   storage: :ram, images: nil, width: 8, confidence: 0.35)
       raise ArgumentError, 'cache-sessions must be positive' unless sessions.positive?
       raise ArgumentError, 'cache-storage must be file or ram' unless [:file,:ram].include?(storage)
+      raise ArgumentError, 'invalid draft width' unless [2,4,8].include?(width)
+      raise ArgumentError, 'invalid draft confidence' unless confidence.between?(0,1)
+      @width, @confidence = width, confidence
       @file_backed = storage == :file
       @images = images
       @looped = Weights.loop_adapter(looped) if looped
@@ -82,6 +85,20 @@ module Citron
       trim_parked(0,0)
       release_graph
       @spill&.close
+    end
+
+    def resident? = !@target.nil?
+
+    # Caller holds the generation slot. Park within the existing session budget;
+    # bind will lazily recreate the graph and select_session can restore it.
+    def suspend
+      return false unless resident?
+      begin
+        park(@session_limit)
+      ensure
+        release_graph
+      end
+      true
     end
 
     private def release_graph
@@ -173,8 +190,10 @@ module Citron
       if @drafter
         @drafter.inject(boundary,1,defer:true)
         adaptive = DFlash2::AdaptiveWindow.new if sampling.greedy_throughout?
-        DFlash2.decode(@target,@drafter,@vocab,token,limit,@capacity,8,sampling,rng,
-                       Random.new(seed ^ 0x85ebca6b),0.35,adaptive,&emit)
+        rounds, _, proposed, accepted, = DFlash2.decode(
+          @target,@drafter,@vocab,token,limit,@capacity,@width,sampling,rng,
+          Random.new(seed ^ 0x85ebca6b),@confidence,adaptive,&emit)
+        warn "citron: draft rounds=#{rounds} proposed=#{proposed} accepted=#{accepted}"
       else
         limit.times do |i|
           break if Vocab.eog?(@vocab,token)
@@ -200,7 +219,7 @@ module Citron
       park(@session_limit) if @target
       release_graph
       @lifetime = Compute::Lifetime.new
-      draft = DraftGraph.new(@draft,8,target:@model) if @draft
+      draft = DraftGraph.new(@draft,@width,target:@model) if @draft
       Graph.extra_vram['DFlash2 drafter'] = draft.vram_bytes if draft
       Qwen4Verifier.open(@model,@capacity,gpu_index:@gpu_index,langfix:@langfix,candidates:candidates,sampling:sampling,
                          taps:draft ? draft.taps : [],batch:batch,ordinary:!draft,looped:@looped,device_features:true,

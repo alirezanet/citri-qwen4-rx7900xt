@@ -56,6 +56,12 @@ parser = OptionParser.new do |opts|
   opts.on('--repetition-penalty N', '--repetition-penaly N', Float, 'Repetition penalty for recent tokens (default 1)') { |v| request_defaults[:repetition_penalty] = v }
   opts.separator ''
   opts.separator 'Server options (--listen)'
+  opts.on('--sleep-idle-seconds N', Integer, 'Release GPU after N idle seconds (0 disables)') do |v|
+    raise OptionParser::InvalidArgument, 'negative timeout' if v.negative?
+    server_options[:idle_seconds] = v
+  end
+  opts.on('--server-draft-width N', Integer, 'Verification width: 2, 4 or 8') { |v| server_options[:draft_width] = v }
+  opts.on('--server-draft-confidence P', Float, 'Proposal confidence (default 0.35)') { |v| server_options[:draft_confidence] = v }
   opts.on('--cache-sessions N', Integer, 'Cached sessions including the active one (default 4)') do |v|
     raise OptionParser::InvalidArgument, 'cache-sessions must be positive' unless v.positive?
     server_options[:cache_sessions] = v

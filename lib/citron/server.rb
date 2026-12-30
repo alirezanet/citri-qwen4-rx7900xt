@@ -96,12 +96,14 @@ module Citron
       yield server if block_given?
       url_host = host.include?(':') ? "[#{host}]" : host
       warn "Citron chat UI at http://#{url_host}:#{port}/"
+      app.start_idle_timer
       server.start
     ensure
       app&.close
     end
 
     def initialize(path, context_size:, draft: nil, looped: nil, langfix: false, gpu_index: nil, cache_sessions: 4, cache_ram: 8192,
+                   idle_seconds: 0, draft_width: 8, draft_confidence: 0.35,
                    cache_storage: :ram, mmproj: nil, model_id: nil, reasoning: Sampling::DEFAULT_EFFORT, seed: nil, max_output_tokens: nil, **sampling_options)
       @reasoning, @seed, @max_output_tokens = reasoning, seed, max_output_tokens
       @sampling_options = sampling_options
@@ -118,15 +120,59 @@ module Citron
       @tool_start, @tool_end = %w[<tool_call> </tool_call>].map { |s| Vocab.tokens(@vocab,s).fetch(0) }
       @images = Images.new(mmproj,@vocab,@model.metadata.fetch('qwen4exp.embedding_length')) if mmproj
       @cache = PromptCache.new(@model,@vocab,@capacity,draft:draft,looped:looped,langfix:langfix,gpu_index:gpu_index,sessions:cache_sessions,ram_mib:cache_ram,
-                               storage:cache_storage,images:@images)
+                               storage:cache_storage,images:@images,width:draft_width,confidence:draft_confidence)
+      @idle_seconds = idle_seconds
+      @last_use = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       @slot = Mutex.new
       @created = Time.now.to_i
     end
 
+    def sleep_if_idle(now = Process.clock_gettime(Process::CLOCK_MONOTONIC))
+      return false unless @idle_seconds.positive? && @slot.try_lock
+      begin
+        return false if now - @last_use < @idle_seconds
+        @cache.suspend
+      ensure
+        @slot.unlock
+      end
+    end
+
+    def start_idle_timer
+      return unless @idle_seconds.positive?
+      @timer_lock = Mutex.new
+      @wake = ConditionVariable.new
+      @timer = Thread.new do
+        loop do
+          done = @timer_lock.synchronize do
+            @wake.wait(@timer_lock, [@idle_seconds, 5].min) unless @closing
+            @closing
+          end
+          break if done
+          begin
+            warn 'citron: idle GPU released' if sleep_if_idle
+          rescue StandardError => e
+            warn "citron: idle release failed: #{e.class}: #{e.message}"
+          end
+        end
+      end
+    end
+
     def close
+      if @timer
+        @timer_lock.synchronize { @closing = true; @wake.signal }
+        @timer.join
+      end
       @cache.close
       @images&.close
       Vocab.close(@vocab)
+    end
+
+    def self.peer_filter(value)
+      return nil if value.nil?
+      peers = value.split(",").map(&:strip)
+      lambda do |req, _res|
+        raise WEBrick::HTTPStatus::Forbidden unless peers.include?(req.peeraddr[3])
+      end
     end
 
     def http(host, port, ui)
@@ -136,6 +182,7 @@ module Citron
       # requests. TCPServer.new fails with EADDRINUSE instead.
       exclusive = Gem.win_platform?
       server = WEBrick::HTTPServer.new(BindAddress: host, Port: port, DoNotListen: exclusive, DocumentRoot: ui, AccessLog: [],
+        RequestCallback: Server.peer_filter(ENV["CITRON_ALLOWED_PEERS"]),
         DirectoryIndex: ['index.html'], MimeTypes: WEBrick::HTTPUtils::DefaultMimeTypes.merge(
           'webmanifest'=>'application/manifest+json', 'mjs'=>'application/javascript', 'wasm'=>'application/wasm'))
       server.listeners << TCPServer.new(host, port) if exclusive
@@ -154,7 +201,7 @@ module Citron
                when '/health' then {status: 'ok'}
                when '/props' then properties
                when '/tools' then []
-               when '/slots' then [{id: 0, is_processing: @slot.locked?, n_ctx: @capacity}]
+               when '/slots' then [{id: 0, is_processing: @slot.locked?, resident: @cache.resident?, n_ctx: @capacity}]
                when '/v1/models' then {object: 'list', data: [model]}
                when "/v1/models/#{@name}" then model
                when '/v1/chat/completions', '/v1/completions'
@@ -181,7 +228,7 @@ module Citron
 
     def properties
       {role: 'model', model_alias: @name, model_path: File.basename(@model.path), total_slots: 1,
-       modalities: {vision: false, audio: false, video: false},
+       modalities: {vision: !!@images, audio: false, video: false},
        chat_template: @model.metadata['tokenizer.chat_template'],
        chat_template_caps: {reasoning_effort_levels: Sampling::EFFORTS},
        default_generation_settings: {n_ctx: @capacity, params: {reasoning_effort: @reasoning, seed: @seed || -1,
@@ -221,6 +268,8 @@ module Citron
         effort = @reasoning
         effort = kwargs['enable_thinking'] ? 'high' : 'off' if kwargs.key?('enable_thinking')
         effort = data['reasoning_effort'] if data['reasoning_effort']
+        effort = 'off' if effort == 'none'
+        effort = 'high' if effort == 'medium'
       end
       sampling = Sampling.new(reasoning: effort, draft: @draft, **@sampling_options.merge(options))
       conversation = Chat.new(data['messages'], data.fetch('tools',[]), data.fetch('tool_choice','auto')) if chat
@@ -259,6 +308,8 @@ module Citron
                       base[:id], stats[:prompt_n], stats[:prompt_per_second], stats[:cache_n],
                       stats[:predicted_n], stats[:predicted_per_second])
           [reason, usage, stats]
+        ensure
+          @last_use = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         end
       end
       if stream
