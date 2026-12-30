@@ -22,6 +22,6 @@ Generation used short prompts, reasoning off, temperature 1, top-p 0.95, top-k 2
 
 ## Project lineage
 
-This is a Windows fork of [Kazuho's Citri engine](https://github.com/kazuho/citri-qwen4-rx7900xtx), incorporating work from [rekaXua's Windows port](https://github.com/rekaXua/citron_windows). It uses the separate [Citri runtime](https://github.com/kazuho/citri). `Qwen4/RX7900XTX` remains the upstream engine identifier, not a requirement to own an XTX. The older portable Citron service is archived under the [legacy-service-windows tag](https://github.com/alirezanet/citron_windows/tree/legacy-service-windows).
+This is a Windows fork of [Kazuho's Citri engine](https://github.com/kazuho/citri-qwen4-rx7900xtx), incorporating work from [rekaXua's Windows port](https://github.com/rekaXua/citron_windows). It uses the separate [Citri runtime](https://github.com/kazuho/citri). `Qwen4/RX7900XTX` remains the upstream engine identifier, not a requirement to own an XTX. The older portable Citron service is archived under the [legacy-service-windows tag](https://github.com/alirezanet/citri-qwen4-rx7900xt/tree/legacy-service-windows).
 
 See [upstream instructions for the XTX](UPSTREAM.md) and [upstream benchmark tables](benchmark.md) for reference. Their defaults and results differ from the Windows XT setup.
