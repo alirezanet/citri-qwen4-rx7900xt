@@ -65,6 +65,30 @@ GPU timestamps at `087f61f` and `da9006a` cover the same draft tokens and verifi
 
 The verifier shares router rows across positions and reuses decoded gate/up weights in registers when several positions select an expert. The down projection visits the same output rows across positions and accumulates each token’s routed, shared, and residual contributions in one dispatch. Grouping down by expert in a separate experiment took 1.41 ms on width-eight Python before the merge and residual update.
 
+### One recurrent shader for decode and verification
+
+phil-k1 reported in #36 that DFlash2's greedy text could differ from ordinary decode's. Decode and verification computed the Gated DeltaNet update in two shaders whose sums and normalization were ordered differently. The rounding differences grow through activation quantization and expert routing. With Mesa 25.2.8 `0d22e4b` still gave equal results in the runs below; with Mesa 26.2.4 it did not. Decode, verification and commit are now builds of one shader, `qwen4_delta_scalar.comp`, as proposed there. With Mesa 26.2.4 that was not enough: the committed state matched but the output did not, until all arithmetic that the compiler could regroup was marked `precise`.
+
+`diagnostics/bench-qwen4-verifier` compares 29 accepted prefixes with scalar decode, logits included. On #36's prompt, with Mesa 26.2.4, `0d22e4b` fails from two rows on, and all 29 now match; with Mesa 25.2.8 all match before and after. The milliseconds of a verification are means of two runs, each the median of 80, at 2,048 positions:
+
+| Mesa | Build | 2 rows | 4 rows | 5 rows | 8 rows |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 25.2.8 | `0d22e4b` | 5.698 | 7.005 | 8.295 | 9.663 |
+| 25.2.8 | One shader | 5.689 | 6.984 | 8.270 | 9.636 |
+| 26.2.4 | `0d22e4b` | 5.576 | 6.874 | 8.087 | 9.453 |
+| 26.2.4 | One shader | 5.555 | 6.863 | 8.073 | 9.434 |
+
+Greedy DFlash2 on the 65,024-token prompts, 512 output tokens in a 65,536-token window, two runs each in tokens/s:
+
+| Mesa | Prompt | `0d22e4b` | Text equals ordinary decode's | One shader | Text equals ordinary decode's |
+| --- | --- | ---: | --- | ---: | --- |
+| 25.2.8 | English | 237.01, 240.11 | yes | 233.81, 238.92 | yes |
+| 25.2.8 | Python | 402.19, 415.53 | yes | 407.64, 408.10 | yes |
+| 26.2.4 | English | 215.99, 225.07 | no | 225.39, 235.63 | yes |
+| 26.2.4 | Python | 359.37, 362.29 | no | 361.07, 361.87 | yes |
+
+With Mesa 25.2.8 every text is the same as before. With Mesa 26.2.4 ordinary decode's texts changed too, as `precise` changes its rounding, so the rates there are of different texts.
+
 ## Returning to a cached conversation
 
 At `e5cbe3f`, a single RX 7900 XTX served the IQ3_XXS Python prompt with 65,024 input tokens in a 262,144-token window. The client requested up to 20 tokens with greedy decoding. Each time is one end-to-end HTTP measurement, including the complete response. The full-prefill control kept weights resident. Within each mode, the restored and full-prefill responses matched byte for byte.
