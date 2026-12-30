@@ -986,21 +986,22 @@ class Citri::Engine::Qwen4::RX7900XTX
         # Convolution and recurrent update. Decode: the generic convolution
         # and qwen4_delta_scalar. Verification rows: qwen4_delta_input
         # (convolution, coefficients and history snapshots) and
-        # qwen4_verify_delta, which leaves the state unchanged. Both keep
-        # their per-row inputs, from which commit applies the accepted rows.
+        # qwen4_verify_delta, which is qwen4_delta_scalar for up to eight
+        # rows and leaves the state unchanged. Both keep their per-row
+        # inputs, from which commit applies the accepted rows.
         eps = @eps
-        inputs, coefficients = recurrent_inputs(SELECT_ROWS*channels), recurrent_inputs(SELECT_ROWS*4*vh)
-        recurrent_commit(inputs, coefficients, delta_state, kh, vh) if inputs
+        inputs, coefficients = recurrent_inputs(SELECT_ROWS*channels), recurrent_inputs(SELECT_ROWS*2*vh)
+        recurrent_commit(inputs, coefficients, delta_state, kh, vh, eps) if inputs
         row_unit(conv_op, delta_op) do |stride, rows|
           if rows == 1
             [[0, conv_op[1], conv_op[2]], [prompt_kernel('qwen4_delta_scalar'), delta_op[1]/16, delta_op[2]]]
           else
             conv_saved = prefix_state(history)
             input = [qkvz,filter,history,inputs,conv_saved,rows,alpha,beta_alpha,dt_bias,ssm_a,coefficients,
-                     kh,vh,eps,stride.(qkvz),stride.(conv_saved)]
-            update = [inputs,coefficients,delta_state,core,kh,vh,rows,@position]
+                     kh,vh,0,stride.(qkvz),stride.(conv_saved)]
+            update = [inputs,coefficients,delta_state,core,kh,vh,rows,@position,eps]
             [[prompt_kernel('qwen4_delta_input'),kh+vh*width/256,input,1],
-             [prompt_kernel('qwen4_verify_delta'),delta_op[1]/2,update,1]]
+             [prompt_kernel('qwen4_verify_delta'),delta_op[1]/16,update,1]]
           end
         end
       end

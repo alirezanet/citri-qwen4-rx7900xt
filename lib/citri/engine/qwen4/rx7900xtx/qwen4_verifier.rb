@@ -69,8 +69,8 @@ class Citri::Engine::Qwen4::RX7900XTX
     def recurrent_state(words) = state(words, rows: false)
     def recurrent_inputs(words) = reserve(words)
 
-    def recurrent_commit(inputs, coefficients, state, kh, vh)
-      @recurrent_commits << [inputs, coefficients, state, kh, vh]
+    def recurrent_commit(inputs, coefficients, state, kh, vh, eps)
+      @recurrent_commits << [inputs, coefficients, state, kh, vh, eps]
     end
 
     def prompt_op(kernel,groups,args,first,count)
@@ -218,9 +218,9 @@ class Citri::Engine::Qwen4::RX7900XTX
         if rows
           # Apply the accepted rows to each DeltaNet state. The layers are
           # independent; the last dispatch's barrier covers them all.
-          @recurrent_commits.each_with_index do |(inputs,coefficients,state,kh,vh),i|
-            params = [inputs,coefficients,state,0,kh,vh,rows,0].fill(0,8...16).pack('L16')
-            record_grid(ctx,@commit_kernel,params,128*vh/2,1,i+1 < @recurrent_commits.size)
+          @recurrent_commits.each_with_index do |(inputs,coefficients,state,kh,vh,eps),i|
+            params = [inputs,coefficients,state,0,kh,vh,rows,0,eps].fill(0,9...16).pack('L16')
+            record_grid(ctx,@commit_kernel,params,128*vh/16,1,i+1 < @recurrent_commits.size)
           end
         end
         # Only the explicit logits audit submits SAVE on the output head.
