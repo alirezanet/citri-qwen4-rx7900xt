@@ -2,15 +2,14 @@ require 'minitest/autorun'
 require 'minitest/mock'
 require_relative '../lib/citri/engine/qwen4/rx7900xtx/prompt_cache'
 
+# What the engine gives the citri gem's prompt cache. Its rules, such as where
+# checkpoints are, are tested there, and not to be relied on here.
 class PromptCacheTest < Minitest::Test
-  # Model the distinction between position-indexed attention rows and recurrent
-  # state, which can rewind only to a saved boundary.
+  # Like the recurrent state, it can rewind only to where it was saved.
   class Target
-    attr_writer :sampling
+    attr_accessor :sampling
     attr_reader :tokens
-    def initialize
-      @tokens, @rows = [], []
-    end
+    def initialize = @tokens = []
     def position = @tokens.size
     def use(_slot); end
     def state_bytes = 16
@@ -19,20 +18,11 @@ class PromptCacheTest < Minitest::Test
     def rewind(n,state)
       raise 'wrong checkpoint' unless (state || 0) == n
       @tokens.slice!(n..)
-      raise 'wrong attention rows' unless @rows.first(n) == @tokens
     end
     def prefill(ids)
       n = position
-      @rows[n,ids.size] = ids
       @tokens.concat(ids)
       yield n,ids.size
-    end
-    def transfer_kv(n, data, stored_tokens=nil, from: 0)
-      if stored_tokens
-        @rows[from,n-from] = Marshal.load(data.first)
-      else
-        data << Marshal.dump(@rows[from...n])
-      end
     end
   end
 
@@ -134,34 +124,8 @@ class PromptCacheTest < Minitest::Test
     end
   end
 
-  # Checkpoints thin out with distance from the tail. The kept set stays valid
-  # as the tail advances, so a dropped position is never needed again, and a
-  # rewind of d tokens re-prefills at most max(SPACING, GROWTH*d) tokens.
-  def test_checkpoints_thin_out_geometrically_from_the_tail
-    spacing = Citri::Engine::Qwen4::RX7900XTX::PromptCache::SPACING
-    growth = Citri::Engine::Qwen4::RX7900XTX::PromptCache::GROWTH
-    thin = Citri::Engine::Qwen4::RX7900XTX::PromptCache.method(:thin_checkpoints)
-    {32 => 12, 128 => 16}.each do |blocks,limit|
-      set = []
-      tails = (1..blocks).flat_map { |i| [i*spacing-1234, i*spacing] }
-      tails.each do |tail|
-        kept = thin.(set,tail)
-        assert_empty kept - set
-        set = kept << tail
-        # Every later tail accepts the current set without changes.
-        assert_equal set - [tail], thin.(set - [tail],tail) if tail == tails.last
-      end
-      tail = tails.last
-      assert_operator set.size, :<=, limit
-      (spacing...tail).step(997) do |r|
-        nearest = ([0] + set.select { |n| n <= r }).max
-        assert_operator r-nearest, :<=, [spacing, growth*(tail-r)].max
-      end
-    end
-  end
-
-  def with_cache(ram_mib: 8192)
-    cache = Citri::Engine::Qwen4::RX7900XTX::PromptCache.new(nil,nil,32768,ram_mib:ram_mib)
+  def with_cache
+    cache = Citri::Engine::Qwen4::RX7900XTX::PromptCache.new(nil,nil,32768)
     open = ->(*, **, &ready) { ready.call(Target.new) }
     q = Citri::Engine::Qwen4::RX7900XTX
     q::PromptCache.stub(:build, q::PromptCache::Build.new(32768)) { q::Qwen4Verifier.stub(:open, open) { yield cache } }
@@ -169,46 +133,19 @@ class PromptCacheTest < Minitest::Test
     cache.close
   end
 
-  def warm(cache, ids, reuse:true)
-    cache.generate(ids,0,sampling:@sampling,seed:1,reuse:reuse)
+  def warm(cache, ids)
+    cache.generate(ids,0,sampling:@sampling,seed:1,reuse:true)
     cache.cached_tokens
   end
 
-  def test_sessions_restore_exact_rows
-    with_cache do |cache|
-      %w[A B C D E].each { |k| assert_equal 0,warm(cache,[k,2,3]) }
-      %w[A C B E D].each { |k| assert_equal 2,warm(cache,[k,2,3]) }
-    end
-  end
-
-  def test_branch_uses_valid_checkpoint_and_discards_abandoned_suffix
-    with_cache do |cache|
-      ids = (0...17000).to_a
-      assert_equal 0,warm(cache,ids)
-      edit = ids.dup
-      edit[12000] = -1
-      assert_equal 8192,warm(cache,edit)
-      assert_equal edit.size-1,warm(cache,edit)
-      assert_equal 0,warm(cache,edit,reuse:false)
-    end
-  end
-
-  def test_zero_host_budget_retains_only_live_state
-    with_cache(ram_mib:0) do |cache|
-      assert_equal 0,warm(cache,[1,2,3])
-      assert_equal 2,warm(cache,[1,2,3,4])
-      assert_equal 0,warm(cache,[5,2,3])
-      assert_equal 0,warm(cache,[1,2,3])
-    end
-  end
-
-  def test_automatic_restore_and_model_graph_change
+  def test_new_sampling_keeps_the_graphs_and_their_state
     with_cache do |cache|
       assert_equal 0,warm(cache,[1,2,3,4])
-      assert_equal 0,warm(cache,[5,6,7,8])
-      assert_equal 3,warm(cache,[1,2,3,9])
+      target = cache.instance_variable_get(:@target)
       @sampling = Citri::Engine::Qwen4::RX7900XTX::Sampling.new(temperature:0.5,top_k:4)
       assert_equal 3,warm(cache,[1,2,3,4])
+      assert_same target,cache.instance_variable_get(:@target)
+      assert_same @sampling,target.sampling
     end
   end
 end
