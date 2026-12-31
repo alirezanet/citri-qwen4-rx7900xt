@@ -322,8 +322,9 @@ if options[:runs]
   require 'citri/engine/qwen4/rx7900xtx'
   require 'citri/local_client'
   Qwen4 = Citri::Engine::Qwen4::RX7900XTX
-  # Other checkpoints would only slow prefill.
-  Qwen4::PromptCache.prepend(Module.new { private def checkpoint_plan = {@checkpoint_boundary => true} })
+  # Earlier ones take checkpoints during prefill, which slow it.
+  require 'citri/version'
+  abort 'citri 0.2.6 or later is required' if Gem::Version.new(Citri::VERSION) < Gem::Version.new('0.2.6')
   if options[:label]
     base = File.join(root,'build/iterate',options[:label])
     FileUtils.mkdir_p(File.dirname(base))

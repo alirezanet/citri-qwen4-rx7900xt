@@ -59,7 +59,18 @@ class Citri::Engine::Qwen4::RX7900XTX
     end
 
     def self.read_state(arena, ranges)
-      ranges.map { |offset,words| arena[offset*4,words*4] }
+      ranges.map { |offset,words| arena.pointer(offset*4,words*4).read_unlocked(0,words*4) }
+    end
+
+    # State that is still in staging, to be read from there once, by the first
+    # thread that calls this: the prompt cache's in the background, or one that
+    # is about to write the staging.
+    class StagedState
+      def initialize(&read)
+        @read, @lock = read, Mutex.new
+      end
+
+      def call = @lock.synchronize { @state ||= @read.call }
     end
 
     def self.write_state(arena, ranges, data)
