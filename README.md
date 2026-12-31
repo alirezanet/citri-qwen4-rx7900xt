@@ -1,6 +1,6 @@
 # Citri for Qwen4 on the Radeon RX 7900 XT · Windows 11
 
-This Windows port of **Citri 0.2.2** runs Qwen4-35B-A3B on the **20 GB AMD Radeon RX 7900 XT** using Vulkan. It serves an OpenAI-compatible API with streaming, tool calls and optional DFlash2 speculative decoding.
+This Windows port of **Citri engine 0.2.3 with core 0.2.6** runs Qwen4-35B-A3B on the **20 GB AMD Radeon RX 7900 XT** using Vulkan. It serves an OpenAI-compatible API with streaming, tool calls and optional DFlash2 speculative decoding.
 
 [Build on Windows](WINDOWS.md#build) · [Run the API](WINDOWS.md#run-the-api) · [Reproduce the benchmark](WINDOWS.md#agent-benchmark)
 
@@ -17,7 +17,7 @@ The Windows launcher defaults to a **262,144-token context**. With a DFlash2 dra
 
 Windows 11, Ryzen 7 7800X3D, RX 7900 XT (20 GB), 64 GB RAM, GSQ-RCO-IQ3_XXS, BF16 n-gram and Q8_0 DFlash2. These are measurements on one machine, not guaranteed rates.
 
-### Agent workload · 0.2.2, 262,144-token capacity
+### Agent workload · historical 0.2.2, 262,144-token capacity
 
 The [synthetic benchmark](benchmarks/agent.py) covers code review, patch writing, tests and debugging with high reasoning, a tool schema, a fixed tool result and about 41K prompt tokens. Two runs per configuration, in 8/4/4/8 order; each run uses three seeds and twelve 512-token generations. The tool selection checks are separate. No generated code is executed.
 

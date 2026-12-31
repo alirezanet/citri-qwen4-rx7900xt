@@ -1,6 +1,8 @@
 # Citri on Windows 11 · Radeon RX 7900 XT
 
-This branch integrates `kazuho/citri-qwen4-rx7900xtx` commit `4a4df301d6aa39b0cb0f4c8f291ebb8f0b4c2734`, not the legacy portable Citron ABI. It adapts Windows mappings, prefetch and the arena cap from `rekaXua/citron_windows`. Use the matching engine, native extension, shaders and separate Citri core together. Never overlay this tree on a Citron installation.
+This branch integrates `kazuho/citri-qwen4-rx7900xtx` commit `0c37c9a0a33e9efcb31ba9e3f0d2bf01630b222b`, not the legacy portable Citron ABI. It adapts Windows mappings, prefetch and the arena cap from `rekaXua/citron_windows`. Use the matching engine, native extension, shaders and separate Citri core together. Never overlay this tree on a Citron installation.
+
+The Windows idle timer counts queued and active requests and waits for background checkpoint work under the core GPU lock before releasing the graph. Use core 0.2.6 with this build.
 
 ## Build
 
@@ -10,7 +12,7 @@ Use Git for Windows with Git LFS. From the engine checkout in Git Bash:
 git submodule update --init --depth 1
 git -C deps/qwen4-langfix lfs pull
 git clone https://github.com/kazuho/citri.git ../citri
-git -C ../citri checkout --detach 69fa45c8c9153dab076817094bed06c90f54a391
+git -C ../citri checkout --detach 203cd5b8bfc3abad74ba6df7aa7f948e7d214cfd
 ```
 
 In an up-to-date MSYS2 **UCRT64** shell, from this checkout:
