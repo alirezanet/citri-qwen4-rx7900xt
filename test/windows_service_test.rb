@@ -11,6 +11,22 @@ class PromptCacheTest
     end
   end
 
+  def test_idle_ignores_queued_generation
+    with_cache do |cache|
+      warm(cache,[1,2,3,4])
+      gpu = cache.instance_variable_get(:@gpu)
+      worker = nil
+      gpu.synchronize do
+        worker = Thread.new { warm(cache,[1,2,3,4,5]) }
+        Thread.pass until gpu.wanted? || !worker.alive?
+        refute cache.release_if_idle(0)
+        assert cache.resident?
+      end
+      worker.value
+      refute cache.release_if_idle(900)
+    end
+  end
+
   def test_session_limit_for_windows
     engine = Citri::Engine::Qwen4::RX7900XTX
     plan = engine::PromptCache.session_plan { 3 }

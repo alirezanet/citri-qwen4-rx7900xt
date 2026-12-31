@@ -5,11 +5,14 @@ require_relative '../lib/citri/engine/qwen4/rx7900xtx/prompt_cache'
 # What the engine gives the citri gem's prompt cache. Its rules, such as where
 # checkpoints are, are tested there, and not to be relied on here.
 class PromptCacheTest < Minitest::Test
-  # Like the recurrent state, it can rewind only to where it was saved.
+  # Model the distinction between position-indexed attention rows and recurrent
+  # state, which can rewind only to a saved boundary.
   class Target
     attr_accessor :sampling
     attr_reader :tokens
-    def initialize = @tokens = []
+    def initialize
+      @tokens, @rows = [], []
+    end
     def position = @tokens.size
     def use(_slot); end
     def state_bytes = 16
@@ -18,11 +21,20 @@ class PromptCacheTest < Minitest::Test
     def rewind(n,state)
       raise 'wrong checkpoint' unless (state || 0) == n
       @tokens.slice!(n..)
+      raise 'wrong attention rows' unless @rows.first(n) == @tokens
     end
     def prefill(ids)
       n = position
+      @rows[n,ids.size] = ids
       @tokens.concat(ids)
       yield n,ids.size
+    end
+    def transfer_kv(n, data, stored_tokens=nil, from: 0)
+      if stored_tokens
+        @rows[from,n-from] = Marshal.load(data.first)
+      else
+        data << Marshal.dump(@rows[from...n])
+      end
     end
   end
 

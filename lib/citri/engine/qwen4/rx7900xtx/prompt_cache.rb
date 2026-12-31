@@ -68,6 +68,7 @@ class Citri::Engine::Qwen4::RX7900XTX
     def initialize(model, vocab, capacity, draft: nil, looped: nil, langfix: false, gpu_index: nil, ram_mib: 1024,
                    storage: :ram, images: nil, gpu_sessions: nil, build: nil)
       super(capacity, ram_mib: ram_mib, storage: storage)
+      @activity, @requests = Mutex.new, 0
       @images = images
       @gpu_sessions = gpu_sessions
       @build = build
@@ -138,14 +139,23 @@ class Citri::Engine::Qwen4::RX7900XTX
     def resident? = !@target.nil?
 
     def generate(...)
-      super
-    ensure
-      @last_activity = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      @activity.synchronize { @requests += 1 }
+      begin
+        super
+      ensure
+        @activity.synchronize do
+          @last_activity = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          @requests -= 1
+        end
+      end
     end
 
     def release_if_idle(seconds)
-      @gpu.if_idle do
-        next false unless resident? && @last_activity && Process.clock_gettime(Process::CLOCK_MONOTONIC) - @last_activity >= seconds
+      # Do not join the GPU queue during inference. Recheck after acquiring
+      # the GPU, which also waits for any post-response checkpoint work.
+      return false unless idle_for?(seconds)
+      @gpu.synchronize do
+        next false unless idle_for?(seconds) && resident? && !@gpu.wanted?
         next false unless @resident_sessions == 1
         park unless @saved || live_position.zero?
         release_graph
@@ -155,6 +165,12 @@ class Citri::Engine::Qwen4::RX7900XTX
     end
 
     private
+    def idle_for?(seconds)
+      @activity.synchronize do
+        @requests.zero? && @last_activity && Process.clock_gettime(Process::CLOCK_MONOTONIC) - @last_activity >= seconds
+      end
+    end
+
     def plan_sessions(arenas, session)
       return @resident_sessions if @planned
       @planned = true
