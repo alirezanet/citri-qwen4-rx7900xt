@@ -349,12 +349,18 @@ class Citri::Engine::Qwen4::RX7900XTX
       @active.each { |g,ctx,_| pos = g.transfer_kv(ctx,tokens,kv,stored_tokens,pos,from) }
     end
 
-    def snapshot(slot: nil)
+    def snapshot(slot: nil) = begin_snapshot(slot: slot).call
+
+    # The state in staging, and what copies it from there, on any thread.
+    def begin_snapshot(slot: nil)
       use(slot)
       run_deferred_restore
+      @staged&.call
       Compute.check(Compute.run_chain(@chain,@active.size-1,Compute::Mode::STATE_OUT))
-      states = @active[0...-1].flat_map { |g,_,arena| Compute.read_state(arena,g.zero) }
-      [states,@embedding.checkpoint]
+      states, history = @active[0...-1].map { |g,_,arena| [arena,g.zero] }, @embedding.checkpoint
+      @staged = Compute::StagedState.new do
+        [states.flat_map { |arena,ranges| Compute.read_state(arena,ranges) },history]
+      end
     end
 
     def rewind(position, snapshot, slot: nil)
@@ -362,6 +368,7 @@ class Citri::Engine::Qwen4::RX7900XTX
       raise ArgumentError, "missing checkpoint at #{position}" if position.positive? && !snapshot
       states, history = snapshot
       reader = states&.each
+      @staged&.call
       @active[0...-1].each do |g,_,arena|
         Compute.write_state(arena,g.zero,reader && Array.new(g.zero.size) { reader.next })
       end

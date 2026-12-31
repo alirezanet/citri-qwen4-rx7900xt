@@ -180,11 +180,16 @@ class Citri::Engine::Qwen4::RX7900XTX
     def leave_slot(slot) = @away[slot] = snapshot
     def enter_slot(slot) = rewind(@away.delete(slot))
 
-    def snapshot(slot:nil)
+    def snapshot(slot:nil) = begin_snapshot(slot:slot).call
+
+    # As the verifier's. Another slot's use goes through the same staging.
+    def begin_snapshot(slot:nil)
       @kv_region&.use(slot) if slot
       flush_injection
+      @staged&.call
       Compute.check(Compute.run_chain(@chain,1,Compute::Mode::STATE_OUT))
-      [Compute.read_state(@host,@state_ranges),[@first,@next_pos]]
+      position = [@first,@next_pos]
+      @staged = Compute::StagedState.new { [Compute.read_state(@host,@state_ranges),position] }
     end
 
     def rewind(snapshot,slot:nil)
@@ -192,6 +197,7 @@ class Citri::Engine::Qwen4::RX7900XTX
       data,(@first,@next_pos) = snapshot
       @pending_injection = nil
       return unless data
+      @staged&.call
       Compute.write_state(@host,@state_ranges,data)
       Compute.check(Compute.run_chain(@chain,1,Compute::Mode::STATE_IN))
     end

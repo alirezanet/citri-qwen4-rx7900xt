@@ -63,6 +63,19 @@ class PromptCacheTest < Minitest::Test
     io&.close
   end
 
+  # One that is about to write the staging reads it first, unless the thread
+  # that builds the checkpoint does already.
+  def test_staged_state_is_read_once_by_whoever_comes_first
+    staging, reads, gate = +'state', 0, Queue.new
+    staged = Citri::Engine::Qwen4::RX7900XTX::Compute::StagedState.new { reads += 1; gate.pop; staging.dup }
+    reader = Thread.new { staged.call }
+    Thread.pass until reads == 1
+    writer = Thread.new { staged.call.tap { staging.replace('other') } }
+    gate << true
+    assert_equal %w[state state], [reader,writer].map(&:value)
+    assert_equal 1, reads
+  end
+
   def test_vulkan_session_restore
     path = ENV['CITRI_VULKAN_MODEL']
     skip unless path && defined?(Citri::Engine::Qwen4::RX7900XTX::Compute::Context)
@@ -72,6 +85,13 @@ class PromptCacheTest < Minitest::Test
       a = Array.new(69) { |i| 100+i }
       assert_equal 0,warm(c,a)
       target = c.instance_variable_get(:@target)
+      # Staged state survives a reset, which writes the staging.
+      c.send(:join_pending_snapshot)
+      tokens, state, staged = target.tokens.dup, target.snapshot, target.begin_snapshot
+      target.rewind(0,nil)
+      assert_equal state,staged.call
+      target.tokens.replace(tokens)
+      target.rewind(tokens.size,state)
       expected = [a.last,3].map { |id| target.step(id) }
       assert_equal 0,warm(c,a.reverse)
       session = c.instance_variable_get(:@sessions).first
@@ -133,8 +153,10 @@ class PromptCacheTest < Minitest::Test
     cache.close
   end
 
+  # Returns once the thread that follows the response is done with the GPU too.
   def warm(cache, ids)
     cache.generate(ids,0,sampling:@sampling,seed:1,reuse:true)
+    cache.instance_variable_get(:@gpu).synchronize {}
     cache.cached_tokens
   end
 

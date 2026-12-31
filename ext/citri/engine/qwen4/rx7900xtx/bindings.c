@@ -98,6 +98,31 @@ static VALUE buffer_read(VALUE self, VALUE offset, VALUE length) {
     return rb_str_new(address(self, NUM2SIZET(offset), n, 0), n);
 }
 
+typedef struct {
+    void *to;
+    const void *from;
+    size_t n;
+} Copy;
+
+static void *copy_body(void *arg) {
+    Copy *c = arg;
+    memcpy(c->to, c->from, c->n);
+    return NULL;
+}
+
+// As read, for much data: other threads run meanwhile.
+static VALUE buffer_read_unlocked(VALUE self, VALUE offset, VALUE length) {
+    long n = NUM2LONG(length);
+    if (n < 0) rb_raise(rb_eRangeError, "negative length");
+    const void *from = address(self, NUM2SIZET(offset), n, 0);
+    VALUE result = rb_str_new(NULL, n);
+    Copy c = {RSTRING_PTR(result), from, n};
+    rb_thread_call_without_gvl(copy_body, &c, NULL, NULL);
+    RB_GC_GUARD(self);
+    RB_GC_GUARD(result);
+    return result;
+}
+
 static VALUE buffer_write(VALUE self, VALUE offset, VALUE length, VALUE input) {
     size_t n = NUM2SIZET(length);
     const void *src = citri_buffer_input(input, n);
@@ -163,6 +188,7 @@ void Init_citri_qwen4_rx7900xtx(void) {
     rb_undef_alloc_func(buffer_class);
     rb_define_method(buffer_class, "+", buffer_add, 1);
     rb_define_method(buffer_class, "[]", buffer_read, 2);
+    rb_define_method(buffer_class, "read_unlocked", buffer_read_unlocked, 2);
     rb_define_method(buffer_class, "[]=", buffer_write, 3);
     citri_init_compute(citri);
     citri_init_weights(citri);
