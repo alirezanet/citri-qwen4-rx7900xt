@@ -1,4 +1,11 @@
-# Citri for Qwen4 on the Radeon RX 7900 XT · Windows 11
+# Qwen4 on the Radeon RX 7900 XT
+
+**Citri for Windows · AMD Radeon RX 7900 XT (20 GB)**
+
+| Engine | Windows setup |
+| --- | --- |
+| [Qwen4 35B A3B](https://github.com/alirezanet/citri-qwen4-rx7900xt) | API server with idle VRAM release |
+| [Muse Glimmer 1.5 30B](https://github.com/alirezanet/citri-museglimmer15-rx7900xt) | Experimental standalone launcher with compact DFlash2 |
 
 This Windows port of **Citri engine 0.2.3 with core 0.2.6** runs Qwen4-35B-A3B on the **20 GB AMD Radeon RX 7900 XT** using Vulkan. It serves an OpenAI-compatible API with streaming, tool calls and optional DFlash2 speculative decoding.
 
